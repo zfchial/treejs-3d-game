@@ -16,6 +16,9 @@ export type SfxName =
   | 'kill'
   | 'reaction'
   | 'boss'
+  | 'roar'
+  | 'spike'
+  | 'quest'
   | 'click';
 
 export class SFX {
@@ -142,6 +145,29 @@ export class SFX {
       case 'boss':
         this.tone(90, 45, 0.7, 'sawtooth', 0.32);
         this.noise(0.6, 0.35, 160);
+        break;
+      case 'roar':
+        // Deep rumbling multi-layer roar + filtered noise for boss wake/enrage.
+        this.tone(118, 36, 1.05, 'sawtooth', 0.32, 0);
+        this.tone(174, 58, 0.88, 'sawtooth', 0.2, 0.04);
+        this.tone(74, 32, 1.15, 'triangle', 0.36, 0.02);
+        this.noise(0.95, 0.36, 440, 0, 125, 1.3);
+        this.noise(0.72, 0.2, 1020, 0.1, 260, 1.8);
+        break;
+      case 'spike':
+        // Sharp rocky crack + upward burst impact.
+        this.noise(0.12, 0.34, 2400, 0, 620, 1.6);
+        this.tone(185, 52, 0.22, 'triangle', 0.3, 0);
+        this.tone(240, 680, 0.14, 'sawtooth', 0.15, 0.02);
+        this.noise(0.24, 0.22, 740, 0.05, 190, 0.9);
+        break;
+      case 'quest':
+        // Bright uplifting harp/chime arpeggio for quest accept/complete.
+        this.tone(523.25, 526, 0.26, 'triangle', 0.16, 0);
+        this.tone(659.25, 662, 0.28, 'triangle', 0.16, 0.065);
+        this.tone(783.99, 788, 0.32, 'sine', 0.17, 0.13);
+        this.tone(1046.5, 1051, 0.42, 'sine', 0.18, 0.195);
+        this.tone(1318.5, 1323, 0.45, 'triangle', 0.12, 0.26);
         break;
       case 'click':
         this.tone(700, 700, 0.05, 'square', 0.08);

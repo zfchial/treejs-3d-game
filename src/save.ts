@@ -1,5 +1,10 @@
 import { CONFIG, type ElementId } from './config';
 
+export interface SavedQuestEntry {
+  status: 'active' | 'completed';
+  progress: number;
+}
+
 export interface SaveData {
   version: 1;
   pos: [number, number, number];
@@ -14,6 +19,7 @@ export interface SaveData {
   litTorches: string[];
   bossDefeatedAt: number | null;
   dayTime: number;
+  quests?: Record<string, SavedQuestEntry>;
 }
 
 export function loadSave(): SaveData | null {

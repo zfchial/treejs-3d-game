@@ -29,6 +29,18 @@ export interface Chest {
   glow: THREE.Mesh;
 }
 
+export type NpcMarkerState = 'new' | 'active' | 'ready' | 'none';
+
+export interface WorldNpc {
+  id: 'elder' | 'hunter' | 'scholar';
+  name: string;
+  role: string;
+  pos: THREE.Vector3;
+  group: THREE.Group;
+  markerSprite: THREE.Sprite;
+  markerState: NpcMarkerState;
+}
+
 export interface Torch {
   id: string;
   puzzle: number;
@@ -77,6 +89,20 @@ const HOUSE_DEFS: { x: number; z: number; roof: number }[] = [
 ];
 
 const NPC_POS = { x: -42, z: -69 };
+const NPC_DEFS: {
+  id: 'elder' | 'hunter' | 'scholar';
+  name: string;
+  role: string;
+  x: number;
+  z: number;
+  faceX: number;
+  faceZ: number;
+}[] = [
+  { id: 'elder', name: 'Tetua Bima', role: 'Tetua Desa', x: NPC_POS.x, z: NPC_POS.z, faceX: -38, faceZ: -72 },
+  { id: 'hunter', name: 'Pemburu Raka', role: 'Pemburu', x: -52, z: -61, faceX: -46, faceZ: -64 },
+  { id: 'scholar', name: 'Cendekiawan Mira', role: 'Cendekiawan', x: -23, z: -68, faceX: -32, faceZ: -70 },
+];
+const WINDMILL_POS = { x: -40, z: -86 };
 const BOSS_POS = { x: PLACES.ruins.x, z: PLACES.ruins.z };
 const STATUE_POS = { x: PLACES.mountain.x, z: PLACES.mountain.z };
 
@@ -155,6 +181,7 @@ export class World {
   chests: Chest[] = [];
   torches: Torch[] = [];
   puzzlesSolved = [false, false];
+  npcs: WorldNpc[] = [];
   npcPos = new THREE.Vector3(NPC_POS.x, terrainHeight(NPC_POS.x, NPC_POS.z), NPC_POS.z);
   bossSpawn = new THREE.Vector3(BOSS_POS.x, RUINS_Y, BOSS_POS.z);
   dayTime = 0.3;
@@ -177,6 +204,60 @@ export class World {
   private treeFoliages: { group: THREE.Group; phase: number; amp: number }[] = [];
   private flowerWindUniforms: { value: number }[] = [];
   private keyPoints: { x: number; z: number }[] = [];
+  private windmillBlades: THREE.Group | null = null;
+  private lanternGlassMat: THREE.MeshStandardMaterial | null = null;
+  private villageLights: THREE.PointLight[] = [];
+  private boats: { group: THREE.Group; baseY: number; baseRotY: number; phase: number }[] = [];
+  private mushroomCapMat: THREE.MeshStandardMaterial | null = null;
+  private crystalMat: THREE.MeshStandardMaterial | null = null;
+  private ruinsBrazierFlames: THREE.Mesh[] = [];
+  private ruinsBrazierLights: THREE.PointLight[] = [];
+  private ruinsRuneMat: THREE.MeshStandardMaterial | null = null;
+  private npcMarkerMats!: Record<Exclude<NpcMarkerState, 'none'>, THREE.SpriteMaterial>;
+  private npcAnims: {
+    torso: THREE.Group;
+    head: THREE.Group;
+    marker: THREE.Sprite;
+    markerBaseY: number;
+    phase: number;
+  }[] = [];
+  private butterflyLeft: THREE.InstancedMesh | null = null;
+  private butterflyRight: THREE.InstancedMesh | null = null;
+  private butterflies: {
+    cx: number;
+    cy: number;
+    cz: number;
+    rx: number;
+    rz: number;
+    speed: number;
+    flapSpeed: number;
+    phase: number;
+  }[] = [];
+  private fireflyInst: THREE.InstancedMesh | null = null;
+  private fireflies: {
+    cx: number;
+    cy: number;
+    cz: number;
+    ampX: number;
+    ampY: number;
+    ampZ: number;
+    speed: number;
+    blinkSpeed: number;
+    phase: number;
+  }[] = [];
+  private birds: {
+    group: THREE.Group;
+    wingL: THREE.Group;
+    wingR: THREE.Group;
+    cx: number;
+    cz: number;
+    radius: number;
+    y: number;
+    speed: number;
+    phase: number;
+    dir: number;
+  }[] = [];
+  private _dummy = new THREE.Object3D();
   private _c1 = new THREE.Color();
   private _c2 = new THREE.Color();
   private _v = new THREE.Vector3();
@@ -278,14 +359,24 @@ export class World {
     for (const w of WAYPOINT_DEFS) this.keyPoints.push({ x: w.x, z: w.z });
     for (const c of CHEST_DEFS) this.keyPoints.push({ x: c.x, z: c.z });
     for (const p of PUZZLE_DEFS) this.keyPoints.push({ x: p.x, z: p.z });
-    this.keyPoints.push({ x: NPC_POS.x, z: NPC_POS.z }, { x: STATUE_POS.x, z: STATUE_POS.z }, { x: BOSS_POS.x, z: BOSS_POS.z });
-    this.keyPoints.push({ x: -38, z: -62 }); // titik awal pemain
+    for (const n of NPC_DEFS) this.keyPoints.push({ x: n.x, z: n.z });
+    this.keyPoints.push(
+      { x: WINDMILL_POS.x, z: WINDMILL_POS.z },
+      { x: STATUE_POS.x, z: STATUE_POS.z },
+      { x: BOSS_POS.x, z: BOSS_POS.z },
+      { x: -38, z: -62 }, // titik awal pemain
+    );
 
     this.buildTerrain();
     this.buildClouds();
     this.buildTreesAndRocks();
     this.buildFlowers();
     this.buildVillage();
+    this.buildVillageDecor();
+    this.buildNpcs();
+    this.buildPiersAndBoats();
+    this.buildNatureDecor();
+    this.buildAmbientLife();
     this.buildRuins();
     this.buildStatue();
     this.buildWaypoints();
@@ -610,62 +701,1128 @@ export class World {
     this.scene.add(fire);
     this.villageFire = fire;
     this.colliders.push({ x: fx, z: fz, r: 0.8 });
+  }
 
-    // NPC penduduk desa.
-    const ny = terrainHeight(NPC_POS.x, NPC_POS.z);
-    const npc = new THREE.Group();
-    const robeMat = pbr(0x3f6f9e, { roughness: 0.86, metalness: 0.02 });
-    const skinMat = pbr(0xf3c9a2, { roughness: 0.68, metalness: 0.0 });
-    // Jubah meruncing ke bawah.
-    const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.5, 1.25, 12), robeMat);
-    robe.position.y = 0.625;
-    robe.castShadow = true;
-    npc.add(robe);
-    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.33, 0.08, 12), pbr(0xc9a24e, { roughness: 0.42, metalness: 0.5 }));
-    belt.position.y = 0.8;
-    npc.add(belt);
-    // Selendang merah di bahu.
-    const shawl = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.37, 0.3, 12), pbr(0xd85c4a, { roughness: 0.85 }));
-    shawl.position.y = 1.16;
-    shawl.castShadow = true;
-    npc.add(shawl);
-    // Lengan dan tangan.
-    for (const sx of [-1, 1]) {
-      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.065, 0.56, 10), robeMat);
-      arm.position.set(sx * 0.38, 0.95, 0.06);
-      arm.rotation.z = sx * 0.28;
-      arm.castShadow = true;
-      npc.add(arm);
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), skinMat);
-      hand.position.set(sx * 0.47, 0.68, 0.1);
-      npc.add(hand);
+  // ---------- Dekorasi Desa Angin ----------
+
+  private buildVillageDecor(): void {
+    const stoneMat = pbrT(0xb2aba0, 'stone', 2, 2, { roughness: 0.9, normalScale: 0.9 });
+    const stoneDarkMat = pbrT(0x8a847b, 'stone', 1, 1, { roughness: 0.92, normalScale: 0.95 });
+    const woodMat = pbrT(0x8b623b, 'bark', 1, 2, { roughness: 0.88, normalScale: 0.85 });
+    const woodDarkMat = pbrT(0x694729, 'bark', 1, 1, { roughness: 0.9, normalScale: 0.9 });
+    const plasterMat = pbrT(0xede3cf, 'plaster', 2, 2, { roughness: 0.88, normalScale: 0.65 });
+    const roofMat = pbrT(0x9e503c, 'roof', 2, 2, { roughness: 0.84, normalScale: 0.85 });
+    const ironMat = pbr(0x3f4348, { roughness: 0.45, metalness: 0.7 });
+
+    // 1. Kincir angin (Windmill) di utara alun-alun Desa Angin.
+    {
+      const wx = WINDMILL_POS.x;
+      const wz = WINDMILL_POS.z;
+      const wy = terrainHeight(wx, wz);
+      const wm = new THREE.Group();
+
+      const stoneBase = new THREE.Mesh(new THREE.CylinderGeometry(2.05, 2.55, 3.8, 12), stoneMat);
+      stoneBase.position.y = 1.9;
+      stoneBase.castShadow = true;
+      stoneBase.receiveShadow = true;
+      wm.add(stoneBase);
+
+      const upperTower = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 2.02, 5.2, 12), plasterMat);
+      upperTower.position.y = 6.35;
+      upperTower.castShadow = true;
+      upperTower.receiveShadow = true;
+      wm.add(upperTower);
+
+      // Balok kayu penguat di badan kincir.
+      for (const yRing of [3.85, 6.4, 8.85]) {
+        const r = yRing < 4 ? 2.1 : yRing < 7 ? 1.85 : 1.62;
+        const ring = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.22, 12), woodDarkMat);
+        ring.position.y = yRing;
+        wm.add(ring);
+      }
+
+      const wmRoof = new THREE.Mesh(new THREE.ConeGeometry(2.1, 2.6, 12), roofMat);
+      wmRoof.position.y = 10.2;
+      wmRoof.castShadow = true;
+      wm.add(wmRoof);
+
+      const wmDoor = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.0, 0.18), woodDarkMat);
+      wmDoor.position.set(0, 1.0, 2.38);
+      wm.add(wmDoor);
+
+      // Poros dan 4 baling-baling kain layar yang berputar halus.
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 1.5, 10), woodDarkMat);
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.set(0, 8.0, 1.65);
+      wm.add(shaft);
+
+      const blades = new THREE.Group();
+      blades.position.set(0, 8.0, 2.3);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.42, 10), ironMat);
+      hub.rotation.x = Math.PI / 2;
+      blades.add(hub);
+
+      const sailMat = new THREE.MeshStandardMaterial({
+        color: 0xf6ebd4,
+        roughness: 0.9,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+      });
+      for (let i = 0; i < 4; i++) {
+        const armGroup = new THREE.Group();
+        armGroup.rotation.z = (i * Math.PI) / 2;
+        const spar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 5.2, 0.14), woodMat);
+        spar.position.y = 2.6;
+        spar.castShadow = true;
+        armGroup.add(spar);
+
+        // Rangka bilah melintang.
+        for (const ry of [1.4, 2.6, 3.8, 4.9]) {
+          const rung = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.08, 0.07), woodDarkMat);
+          rung.position.set(0.45, ry, 0.03);
+          armGroup.add(rung);
+        }
+        // Layar kain sedikit miring menangkap angin.
+        const sail = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 3.75), sailMat);
+        sail.position.set(0.56, 3.1, 0.06);
+        sail.rotation.y = 0.22;
+        sail.castShadow = true;
+        armGroup.add(sail);
+        blades.add(armGroup);
+      }
+      wm.add(blades);
+      this.windmillBlades = blades;
+
+      wm.position.set(wx, wy, wz);
+      wm.rotation.y = Math.atan2(PLACES.village.x - wx, PLACES.village.z - wz) + 0.15;
+      this.scene.add(wm);
+      this.colliders.push({ x: wx, z: wz, r: 2.55 });
     }
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 12), skinMat);
-    head.position.y = 1.5;
-    head.castShadow = true;
-    npc.add(head);
-    // Jenggot dan rambut.
-    const beard = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.26, 8), pbr(0xe8e2d6, { roughness: 0.9 }));
-    beard.position.set(0, 1.36, 0.13);
-    beard.rotation.x = 0.25;
-    npc.add(beard);
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.205, 12, 10), pbr(0x8a6a4a, { roughness: 0.82 }));
-    hair.position.set(0, 1.56, -0.05);
-    hair.scale.set(1, 0.75, 0.9);
-    npc.add(hair);
-    // Topi jerami dengan tepi lebar.
-    const hat = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.4, 12), pbr(0xe2c56b, { roughness: 0.88 }));
-    hat.position.y = 1.85;
-    hat.castShadow = true;
-    npc.add(hat);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.5, 0.05, 14), pbr(0xd4b65c, { roughness: 0.88 }));
-    brim.position.y = 1.68;
-    npc.add(brim);
-    npc.position.set(NPC_POS.x, ny, NPC_POS.z);
-    npc.rotation.y = Math.atan2(-38 - NPC_POS.x, -72 - NPC_POS.z);
-    this.scene.add(npc);
-    this.npcMesh = npc;
-    this.colliders.push({ x: NPC_POS.x, z: NPC_POS.z, r: 0.6 });
+
+    // 2. 7 Lentera Desa (tiang kayu + kaca emisif malam + 4 PointLight ringan).
+    const lanternGlassMat = new THREE.MeshStandardMaterial({
+      color: 0xffe4a8,
+      emissive: 0xffa438,
+      emissiveIntensity: 0.2,
+      roughness: 0.25,
+      metalness: 0.05,
+    });
+    this.lanternGlassMat = lanternGlassMat;
+
+    const lanternDefs: { x: number; z: number; light: boolean; rot: number }[] = [
+      { x: -40.5, z: -72.5, light: true, rot: 0.4 },
+      { x: -34.5, z: -76.5, light: true, rot: -1.1 },
+      { x: -44.5, z: -72.0, light: false, rot: 1.5 },
+      { x: -35.5, z: -67.5, light: true, rot: -2.4 },
+      { x: -44.5, z: -63.0, light: false, rot: 0.7 },
+      { x: -27.5, z: -71.5, light: true, rot: -1.6 },
+      { x: -38.0, z: -81.0, light: false, rot: 0.0 },
+    ];
+    for (const ld of lanternDefs) {
+      const ly = terrainHeight(ld.x, ld.z);
+      const lg = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 3.0, 8), woodDarkMat);
+      post.position.y = 1.5;
+      post.castShadow = true;
+      lg.add(post);
+
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 0.65), woodDarkMat);
+      arm.position.set(0, 2.92, 0.28);
+      lg.add(arm);
+
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.42, 0.07), woodDarkMat);
+      brace.position.set(0, 2.72, 0.16);
+      brace.rotation.x = 0.78;
+      lg.add(brace);
+
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.18, 6), ironMat);
+      cap.position.set(0, 2.72, 0.54);
+      lg.add(cap);
+
+      const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.11, 0.3, 6), lanternGlassMat);
+      glass.position.set(0, 2.5, 0.54);
+      lg.add(glass);
+
+      const baseCap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.09, 0.08, 6), ironMat);
+      baseCap.position.set(0, 2.32, 0.54);
+      lg.add(baseCap);
+
+      if (ld.light) {
+        const pl = new THREE.PointLight(0xffad48, 0, 14, 2);
+        pl.position.set(0, 2.48, 0.54);
+        pl.visible = false;
+        lg.add(pl);
+        this.villageLights.push(pl);
+      }
+
+      lg.position.set(ld.x, ly, ld.z);
+      lg.rotation.y = ld.rot;
+      this.scene.add(lg);
+      this.colliders.push({ x: ld.x, z: ld.z, r: 0.25 });
+    }
+
+    // 3. Sumur batu beratap (Roofed Stone Well).
+    {
+      const wx = -41;
+      const wz = -76;
+      const wy = terrainHeight(wx, wz);
+      const well = new THREE.Group();
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.05, 0.85, 12), stoneMat);
+      rim.position.y = 0.425;
+      rim.castShadow = true;
+      rim.receiveShadow = true;
+      well.add(rim);
+
+      const waterDisc = new THREE.Mesh(
+        new THREE.CircleGeometry(0.75, 12).rotateX(-Math.PI / 2),
+        pbr(0x1f6d9e, { roughness: 0.18, metalness: 0.15 }),
+      );
+      waterDisc.position.y = 0.68;
+      well.add(waterDisc);
+
+      for (const sx of [-0.78, 0.78]) {
+        const p = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.8, 0.14), woodDarkMat);
+        p.position.set(sx, 1.55, 0);
+        p.castShadow = true;
+        well.add(p);
+      }
+      const roller = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.65, 8), woodMat);
+      roller.rotation.z = Math.PI / 2;
+      roller.position.y = 1.68;
+      well.add(roller);
+
+      const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.13, 0.26, 8), woodMat);
+      bucket.position.set(0, 1.15, 0);
+      well.add(bucket);
+
+      const roofL = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 1.15), roofMat);
+      roofL.position.set(0, 2.62, 0.42);
+      roofL.rotation.x = 0.48;
+      roofL.castShadow = true;
+      well.add(roofL);
+
+      const roofR = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 1.15), roofMat);
+      roofR.position.set(0, 2.62, -0.42);
+      roofR.rotation.x = -0.48;
+      roofR.castShadow = true;
+      well.add(roofR);
+
+      well.position.set(wx, wy, wz);
+      well.rotation.y = 0.35;
+      this.scene.add(well);
+      this.colliders.push({ x: wx, z: wz, r: 1.15 });
+    }
+
+    // 4. Kios pasar berkanopi warna-warni (Colorful-Canopy Market Stall).
+    {
+      const mx = -28;
+      const mz = -74;
+      const my = terrainHeight(mx, mz);
+      const stall = new THREE.Group();
+
+      const counter = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.92, 1.15), woodMat);
+      counter.position.y = 0.46;
+      counter.castShadow = true;
+      counter.receiveShadow = true;
+      stall.add(counter);
+
+      const tableTop = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.1, 1.32), woodDarkMat);
+      tableTop.position.y = 0.95;
+      tableTop.castShadow = true;
+      stall.add(tableTop);
+
+      for (const sx of [-1.32, 1.32]) {
+        for (const sz of [-0.52, 0.52]) {
+          const postH = sz < 0 ? 2.55 : 2.25;
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, postH, 0.11), woodDarkMat);
+          post.position.set(sx, postH / 2, sz);
+          post.castShadow = true;
+          stall.add(post);
+        }
+      }
+
+      // Kanopi bergaris merah-krem-emas.
+      const stripeColors = [0xd6483e, 0xf7ecd2, 0xe8a838, 0xf7ecd2, 0xd6483e];
+      const stripeW = 3.2 / stripeColors.length;
+      for (let i = 0; i < stripeColors.length; i++) {
+        const stripe = new THREE.Mesh(
+          new THREE.BoxGeometry(stripeW, 0.08, 1.75),
+          pbr(stripeColors[i], { roughness: 0.85, metalness: 0.0 }),
+        );
+        stripe.position.set(-1.6 + stripeW * (i + 0.5), 2.48, 0.04);
+        stripe.rotation.x = 0.22;
+        stripe.castShadow = true;
+        stall.add(stripe);
+      }
+
+      // Keranjang buah & botol ramuan di atas meja kios.
+      const goodsColors = [0xe85a4a, 0xf2c94c, 0x6fcf57, 0x56c2f0];
+      for (let i = 0; i < 4; i++) {
+        const tray = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.16, 0.48), woodDarkMat);
+        tray.position.set(-0.98 + i * 0.65, 1.06, 0.05);
+        stall.add(tray);
+        const gMat = pbr(goodsColors[i], { roughness: 0.65 });
+        for (let j = 0; j < 3; j++) {
+          const item = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), gMat);
+          item.position.set(-1.1 + i * 0.65 + j * 0.12, 1.19, (j % 2) * 0.12 - 0.04);
+          stall.add(item);
+        }
+      }
+
+      stall.position.set(mx, my, mz);
+      stall.rotation.y = Math.atan2(PLACES.village.x - mx, PLACES.village.z - mz);
+      this.scene.add(stall);
+      this.colliders.push({ x: mx, z: mz, r: 1.55 });
+    }
+
+    // 5. Pagar kayu (Wooden Fences) mengelilingi sisi desa tanpa menutup jalur masuk.
+    const fenceRuns: { x1: number; z1: number; x2: number; z2: number; posts: number }[] = [
+      { x1: -51.5, z1: -75.5, x2: -51.5, z2: -69.0, posts: 4 },
+      { x1: -44.0, z1: -83.5, x2: -33.5, z2: -84.0, posts: 5 },
+      { x1: -25.5, z1: -79.5, x2: -25.5, z2: -74.5, posts: 3 },
+      { x1: -32.0, z1: -61.5, x2: -26.5, z2: -63.0, posts: 3 },
+    ];
+    for (const fr of fenceRuns) {
+      for (let i = 0; i < fr.posts; i++) {
+        const t = i / (fr.posts - 1);
+        const px = fr.x1 + (fr.x2 - fr.x1) * t;
+        const pz = fr.z1 + (fr.z2 - fr.z1) * t;
+        const py = terrainHeight(px, pz);
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.05, 6), woodDarkMat);
+        post.position.set(px, py + 0.52, pz);
+        post.castShadow = true;
+        this.scene.add(post);
+      }
+      const len = Math.hypot(fr.x2 - fr.x1, fr.z2 - fr.z1);
+      const mx = (fr.x1 + fr.x2) / 2;
+      const mz = (fr.z1 + fr.z2) / 2;
+      const my = terrainHeight(mx, mz);
+      const yaw = Math.atan2(fr.x2 - fr.x1, fr.z2 - fr.z1);
+      for (const ry of [0.42, 0.82]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, len), woodMat);
+        rail.position.set(mx, my + ry, mz);
+        rail.rotation.y = yaw;
+        rail.castShadow = true;
+        this.scene.add(rail);
+      }
+    }
+
+    // 6. Tong & peti kayu dekoratif (Decorative Barrels & Crates).
+    const barrelClusters: { x: number; z: number; rot: number }[] = [
+      { x: -43.2, z: -78.8, rot: 0.3 },
+      { x: -27.2, z: -77.6, rot: 1.2 },
+      { x: -36.8, z: -64.6, rot: 2.1 },
+      { x: -45.6, z: -67.8, rot: 0.8 },
+    ];
+    for (const bc of barrelClusters) {
+      const by = terrainHeight(bc.x, bc.z);
+      const cg = new THREE.Group();
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.3, 0.78, 10), woodMat);
+      barrel.position.set(0, 0.39, 0);
+      barrel.castShadow = true;
+      cg.add(barrel);
+      for (const ry of [0.18, 0.6]) {
+        const hoop = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.06, 10), ironMat);
+        hoop.position.y = ry;
+        cg.add(hoop);
+      }
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.64, 0.68), woodDarkMat);
+      crate.position.set(0.66, 0.32, 0.18);
+      crate.rotation.y = 0.28;
+      crate.castShadow = true;
+      cg.add(crate);
+      cg.position.set(bc.x, by, bc.z);
+      cg.rotation.y = bc.rot;
+      this.scene.add(cg);
+      this.colliders.push({ x: bc.x + 0.2, z: bc.z, r: 0.72 });
+    }
+
+    // 7. Papan penunjuk arah kayu (Wooden Signpost).
+    {
+      const sx = -39.6;
+      const sz = -64.2;
+      const sy = terrainHeight(sx, sz);
+      const sign = new THREE.Group();
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 2.35, 8), woodDarkMat);
+      post.position.y = 1.175;
+      post.castShadow = true;
+      sign.add(post);
+
+      const boards: { y: number; rot: number }[] = [
+        { y: 2.02, rot: -0.65 }, // arah Danau Barat
+        { y: 1.72, rot: 1.25 }, // arah Puncak Gunung Timur
+        { y: 1.42, rot: 0.2 }, // arah Reruntuhan Selatan
+      ];
+      for (const b of boards) {
+        const bg = new THREE.Group();
+        bg.position.y = b.y;
+        bg.rotation.y = b.rot;
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 0.07), woodMat);
+        plank.position.x = 0.35;
+        plank.castShadow = true;
+        bg.add(plank);
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.24, 4), woodMat);
+        tip.rotation.z = -Math.PI / 2;
+        tip.position.x = 0.92;
+        bg.add(tip);
+        sign.add(bg);
+      }
+      sign.position.set(sx, sy, sz);
+      this.scene.add(sign);
+      this.colliders.push({ x: sx, z: sz, r: 0.28 });
+    }
+
+    // 8. Batu pijakan (Stepping Stones) menuju Danau Barat, jalur selatan, dan jalur timur — InstancedMesh.
+    const stoneCoords: [number, number][] = [];
+    // Jalur barat-selatan menuju Pemburu Raka & Danau Barat.
+    for (let i = 0; i < 16; i++) {
+      const t = i / 15;
+      const x = -44.5 - t * 14.5 + Math.sin(t * Math.PI * 1.4) * 1.6;
+      const z = -64.5 + t * 26.0;
+      stoneCoords.push([x, z]);
+    }
+    // Jalur selatan dari pintu desa menuju arah Reruntuhan.
+    for (let i = 0; i < 14; i++) {
+      const t = i / 13;
+      const x = -38.0 + t * 6.5 + Math.sin(t * Math.PI * 2) * 1.1;
+      const z = -61.5 + t * 23.0;
+      stoneCoords.push([x, z]);
+    }
+    // Jalur timur pendek menuju Cendekiawan Mira.
+    for (let i = 0; i < 6; i++) {
+      const t = i / 5;
+      stoneCoords.push([-32.5 + t * 8.5, -70.0 + t * 2.0]);
+    }
+
+    const stepGeo = new THREE.CylinderGeometry(0.58, 0.66, 0.12, 7);
+    const stepInst = new THREE.InstancedMesh(stepGeo, stoneDarkMat, stoneCoords.length);
+    stepInst.receiveShadow = true;
+    const rng = mulberry32(812);
+    stoneCoords.forEach(([sx, sz], idx) => {
+      const sy = terrainHeight(sx, sz);
+      this._dummy.position.set(sx, sy + 0.03, sz);
+      this._dummy.rotation.set((rng() - 0.5) * 0.08, rng() * Math.PI * 2, (rng() - 0.5) * 0.08);
+      const sc = 0.78 + rng() * 0.42;
+      this._dummy.scale.set(sc * (0.9 + rng() * 0.3), 1, sc * (0.85 + rng() * 0.3));
+      this._dummy.updateMatrix();
+      stepInst.setMatrixAt(idx, this._dummy.matrix);
+    });
+    stepInst.instanceMatrix.needsUpdate = true;
+    this.scene.add(stepInst);
+  }
+
+  // ---------- 3 NPC Quest Terstruktur ----------
+
+  private makeMarkerMaterial(state: Exclude<NpcMarkerState, 'none'>): THREE.SpriteMaterial {
+    if (typeof document === 'undefined') {
+      return new THREE.SpriteMaterial({ color: state === 'active' ? 0xc0cad6 : 0xffd84a });
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 128, 128);
+
+    const isGold = state === 'new' || state === 'ready';
+    const symbol = state === 'new' ? '!' : '?';
+
+    // Latar cahaya radial lembut.
+    const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 56);
+    if (state === 'ready') {
+      grad.addColorStop(0, 'rgba(255, 232, 110, 0.92)');
+      grad.addColorStop(0.55, 'rgba(255, 196, 45, 0.42)');
+      grad.addColorStop(1, 'rgba(255, 196, 45, 0)');
+    } else if (state === 'new') {
+      grad.addColorStop(0, 'rgba(255, 224, 96, 0.78)');
+      grad.addColorStop(0.55, 'rgba(255, 184, 36, 0.3)');
+      grad.addColorStop(1, 'rgba(255, 184, 36, 0)');
+    } else {
+      grad.addColorStop(0, 'rgba(180, 198, 220, 0.42)');
+      grad.addColorStop(0.6, 'rgba(140, 158, 180, 0.16)');
+      grad.addColorStop(1, 'rgba(140, 158, 180, 0)');
+    }
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(64, 64, 56, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cincin bercahaya tambahan saat quest siap diserahkan ('ready').
+    if (state === 'ready') {
+      ctx.strokeStyle = 'rgba(255, 240, 148, 0.9)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(64, 64, 42, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.font = '900 84px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = isGold ? '#5a3500' : '#2a3340';
+    ctx.strokeText(symbol, 64, 67);
+
+    ctx.fillStyle = state === 'ready' ? '#fff08a' : state === 'new' ? '#ffd84a' : '#c8d2de';
+    ctx.fillText(symbol, 64, 67);
+
+    const texMap = new THREE.CanvasTexture(canvas);
+    texMap.colorSpace = THREE.SRGBColorSpace;
+    return new THREE.SpriteMaterial({
+      map: texMap,
+      transparent: true,
+      depthWrite: false,
+    });
+  }
+
+  private buildNpcs(): void {
+    this.npcMarkerMats = {
+      new: this.makeMarkerMaterial('new'),
+      active: this.makeMarkerMaterial('active'),
+      ready: this.makeMarkerMaterial('ready'),
+    };
+
+    const skinMat = pbr(0xf3c9a2, { roughness: 0.68, metalness: 0.0 });
+    const leatherMat = pbr(0x6b472b, { roughness: 0.85 });
+    const goldMat = pbr(0xdcb44c, { roughness: 0.35, metalness: 0.6 });
+
+    for (let idx = 0; idx < NPC_DEFS.length; idx++) {
+      const def = NPC_DEFS[idx];
+      const ny = terrainHeight(def.x, def.z);
+      const group = new THREE.Group();
+      const torso = new THREE.Group();
+      const headGroup = new THREE.Group();
+      headGroup.position.y = 1.5;
+      torso.add(headGroup);
+      group.add(torso);
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 12), skinMat);
+      head.castShadow = true;
+      headGroup.add(head);
+
+      if (def.id === 'elder') {
+        // Tetua Bima — jubah biru, selendang merah, jenggot putih, topi jerami & tongkat kayu.
+        const robeMat = pbr(0x3f6f9e, { roughness: 0.86, metalness: 0.02 });
+        const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.5, 1.25, 12), robeMat);
+        robe.position.y = 0.625;
+        robe.castShadow = true;
+        torso.add(robe);
+        const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.33, 0.08, 12), goldMat);
+        belt.position.y = 0.8;
+        torso.add(belt);
+        const shawl = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.37, 0.3, 12), pbr(0xd85c4a, { roughness: 0.85 }));
+        shawl.position.y = 1.16;
+        shawl.castShadow = true;
+        torso.add(shawl);
+        for (const sx of [-1, 1]) {
+          const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.065, 0.56, 10), robeMat);
+          arm.position.set(sx * 0.38, 0.95, 0.06);
+          arm.rotation.z = sx * 0.28;
+          arm.castShadow = true;
+          torso.add(arm);
+          const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), skinMat);
+          hand.position.set(sx * 0.47, 0.68, 0.1);
+          torso.add(hand);
+        }
+        // Tongkat kayu tetua.
+        const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 1.75, 8), leatherMat);
+        staff.position.set(0.52, 0.88, 0.14);
+        staff.castShadow = true;
+        torso.add(staff);
+
+        const beard = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.26, 8), pbr(0xe8e2d6, { roughness: 0.9 }));
+        beard.position.set(0, -0.14, 0.13);
+        beard.rotation.x = 0.25;
+        headGroup.add(beard);
+        const hair = new THREE.Mesh(new THREE.SphereGeometry(0.205, 12, 10), pbr(0x8a6a4a, { roughness: 0.82 }));
+        hair.position.set(0, 0.06, -0.05);
+        hair.scale.set(1, 0.75, 0.9);
+        headGroup.add(hair);
+        const hat = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.4, 12), pbr(0xe2c56b, { roughness: 0.88 }));
+        hat.position.y = 0.35;
+        hat.castShadow = true;
+        headGroup.add(hat);
+        const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.5, 0.05, 14), pbr(0xd4b65c, { roughness: 0.88 }));
+        brim.position.y = 0.18;
+        headGroup.add(brim);
+      } else if (def.id === 'hunter') {
+        // Pemburu Raka — tunik hijau hutan, celana kulit, tabung panah, busur di punggung, topi pemburu.
+        const tunicMat = pbr(0x2f6b46, { roughness: 0.86 });
+        const bootMat = pbr(0x4a3322, { roughness: 0.9 });
+        for (const sx of [-0.14, 0.14]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, 0.62, 8), bootMat);
+          leg.position.set(sx, 0.31, 0);
+          leg.castShadow = true;
+          torso.add(leg);
+        }
+        const tunic = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.36, 0.78, 10), tunicMat);
+        tunic.position.y = 0.94;
+        tunic.castShadow = true;
+        torso.add(tunic);
+        const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.32, 0.1, 10), leatherMat);
+        belt.position.y = 0.72;
+        torso.add(belt);
+        const cape = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.65, 0.08), pbr(0x52412e, { roughness: 0.9 }));
+        cape.position.set(0, 0.95, -0.26);
+        cape.rotation.x = 0.14;
+        torso.add(cape);
+        // Tabung panah & busur di punggung.
+        const quiver = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.06, 0.56, 8), leatherMat);
+        quiver.position.set(0.16, 1.06, -0.3);
+        quiver.rotation.z = -0.32;
+        torso.add(quiver);
+        const bow = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.028, 6, 14, Math.PI * 1.15), leatherMat);
+        bow.position.set(-0.08, 1.02, -0.32);
+        bow.rotation.z = 0.45;
+        torso.add(bow);
+        for (const sx of [-1, 1]) {
+          const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.065, 0.55, 8), tunicMat);
+          arm.position.set(sx * 0.34, 1.0, 0.04);
+          arm.rotation.z = sx * 0.22;
+          arm.castShadow = true;
+          torso.add(arm);
+          const hand = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), skinMat);
+          hand.position.set(sx * 0.4, 0.73, 0.06);
+          torso.add(hand);
+        }
+        const hair = new THREE.Mesh(new THREE.SphereGeometry(0.205, 12, 10), pbr(0x36271d, { roughness: 0.85 }));
+        hair.position.set(0, 0.05, -0.04);
+        hair.scale.set(1, 0.8, 0.95);
+        headGroup.add(hair);
+        // Topi pemburu berbulu kecil.
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.34, 10), pbr(0x2d5e3f, { roughness: 0.85 }));
+        cap.position.set(0, 0.24, -0.02);
+        cap.rotation.x = -0.2;
+        cap.castShadow = true;
+        headGroup.add(cap);
+        const feather = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.24, 0.08), pbr(0xe85a3a, { roughness: 0.75 }));
+        feather.position.set(0.16, 0.28, -0.04);
+        feather.rotation.z = -0.35;
+        headGroup.add(feather);
+      } else {
+        // Cendekiawan Mira — jubah ungu-krem berhias emas, topi cendekiawan, dan buku kuno bercahaya.
+        const robeMat = pbr(0x5b4488, { roughness: 0.84 });
+        const trimMat = pbr(0xf0e4c8, { roughness: 0.86 });
+        const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.48, 1.26, 12), robeMat);
+        robe.position.y = 0.63;
+        robe.castShadow = true;
+        torso.add(robe);
+        const tabard = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.05, 0.08), trimMat);
+        tabard.position.set(0, 0.68, 0.26);
+        tabard.rotation.x = -0.14;
+        torso.add(tabard);
+        const sash = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 0.09, 12), goldMat);
+        sash.position.y = 0.82;
+        torso.add(sash);
+        for (const sx of [-1, 1]) {
+          const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.065, 0.54, 10), robeMat);
+          arm.position.set(sx * 0.34, 0.96, sx > 0 ? 0.14 : 0.04);
+          arm.rotation.z = sx * 0.24;
+          if (sx > 0) arm.rotation.x = -0.55;
+          arm.castShadow = true;
+          torso.add(arm);
+          const hand = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), skinMat);
+          hand.position.set(sx * 0.38, sx > 0 ? 0.82 : 0.7, sx > 0 ? 0.34 : 0.06);
+          torso.add(hand);
+        }
+        // Buku kuno terbuka di tangan kanan.
+        const bookCover = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.05, 0.24), pbr(0x3a2858, { roughness: 0.7 }));
+        bookCover.position.set(0.26, 0.84, 0.42);
+        bookCover.rotation.set(0.35, -0.3, 0.1);
+        torso.add(bookCover);
+        const pages = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, 0.04, 0.2),
+          new THREE.MeshStandardMaterial({ color: 0xfef8e6, emissive: 0x62d9ff, emissiveIntensity: 0.45, roughness: 0.6 }),
+        );
+        pages.position.set(0.26, 0.87, 0.42);
+        pages.rotation.set(0.35, -0.3, 0.1);
+        torso.add(pages);
+
+        const hair = new THREE.Mesh(new THREE.SphereGeometry(0.21, 12, 10), pbr(0x2d2438, { roughness: 0.78 }));
+        hair.position.set(0, 0.02, -0.06);
+        hair.scale.set(1.02, 1.05, 0.95);
+        headGroup.add(hair);
+        const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.44, 0.04, 14), robeMat);
+        brim.position.y = 0.17;
+        headGroup.add(brim);
+        const hat = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.46, 12), robeMat);
+        hat.position.set(0, 0.4, -0.03);
+        hat.rotation.x = -0.14;
+        hat.castShadow = true;
+        headGroup.add(hat);
+        const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.06, 12), goldMat);
+        hatBand.position.y = 0.21;
+        headGroup.add(hatBand);
+      }
+
+      // Marker 3D melayang di atas kepala NPC.
+      const markerBaseY = 2.48;
+      const markerSprite = new THREE.Sprite(this.npcMarkerMats.new);
+      markerSprite.position.set(0, markerBaseY, 0);
+      markerSprite.scale.set(0.74, 0.74, 1);
+      group.add(markerSprite);
+
+      group.position.set(def.x, ny, def.z);
+      group.rotation.y = Math.atan2(def.faceX - def.x, def.faceZ - def.z);
+      this.scene.add(group);
+      this.colliders.push({ x: def.x, z: def.z, r: 0.6 });
+
+      const npcEntry: WorldNpc = {
+        id: def.id,
+        name: def.name,
+        role: def.role,
+        pos: new THREE.Vector3(def.x, ny, def.z),
+        group,
+        markerSprite,
+        markerState: 'new',
+      };
+      this.npcs.push(npcEntry);
+      this.npcAnims.push({
+        torso,
+        head: headGroup,
+        marker: markerSprite,
+        markerBaseY,
+        phase: idx * 2.1,
+      });
+      if (def.id === 'elder') {
+        this.npcMesh = group;
+        this.npcPos.copy(npcEntry.pos);
+      }
+    }
+  }
+
+  // ---------- Dermaga & Perahu (Danau Barat & Pantai Selatan) ----------
+
+  private buildPiersAndBoats(): void {
+    const plankMat = pbrT(0x8e6641, 'bark', 2, 1, { roughness: 0.88, normalScale: 0.85 });
+    const pilingMat = pbrT(0x63452a, 'bark', 1, 2, { roughness: 0.92, normalScale: 0.9 });
+    const hullMat = pbrT(0x9a6338, 'bark', 2, 1, { roughness: 0.82, normalScale: 0.8 });
+    const trimMat = pbr(0xd4b678, { roughness: 0.8 });
+
+    const makePier = (sx: number, sz: number, dirX: number, dirZ: number, length: number): void => {
+      const lenNorm = Math.hypot(dirX, dirZ) || 1;
+      const dx = dirX / lenNorm;
+      const dz = dirZ / lenNorm;
+      const yaw = Math.atan2(dx, dz);
+      const deckY = WATER_LEVEL + 0.78;
+      const pier = new THREE.Group();
+
+      // Tiang pancang kayu menancap ke dasar air.
+      const pairs = Math.max(3, Math.floor(length / 2.2) + 1);
+      for (let i = 0; i < pairs; i++) {
+        const dist = (i / (pairs - 1)) * length;
+        for (const side of [-0.95, 0.95]) {
+          const piling = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 4.4, 8), pilingMat);
+          piling.position.set(side, deckY - 1.9, dist);
+          piling.castShadow = true;
+          pier.add(piling);
+        }
+      }
+      // Balok memanjang & papan dek.
+      for (const side of [-0.88, 0.88]) {
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, length + 0.4), pilingMat);
+        beam.position.set(side, deckY - 0.12, length / 2);
+        pier.add(beam);
+      }
+      const plankCount = Math.floor(length / 0.46);
+      for (let i = 0; i < plankCount; i++) {
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.1, 0.38), plankMat);
+        plank.position.set(0, deckY, i * 0.46 + 0.2);
+        plank.castShadow = true;
+        plank.receiveShadow = true;
+        pier.add(plank);
+      }
+      // Tonggak tambat tali di ujung dermaga.
+      for (const side of [-0.92, 0.92]) {
+        const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.15, 0.65, 8), pilingMat);
+        bollard.position.set(side, deckY + 0.32, length - 0.25);
+        pier.add(bollard);
+      }
+
+      pier.position.set(sx, 0, sz);
+      pier.rotation.y = yaw;
+      this.scene.add(pier);
+    };
+
+    const makeBoat = (x: number, z: number, rotY: number, phase: number): void => {
+      const boat = new THREE.Group();
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.42, 2.7), hullMat);
+      hull.position.y = 0.08;
+      hull.castShadow = true;
+      boat.add(hull);
+      // Haluan & buritan meruncing.
+      for (const sz of [-1, 1]) {
+        const nose = new THREE.Mesh(new THREE.ConeGeometry(0.68, 0.85, 4), hullMat);
+        nose.rotation.x = sz > 0 ? Math.PI / 2 : -Math.PI / 2;
+        nose.rotation.y = Math.PI / 4;
+        nose.scale.set(1.0, 1.0, 0.42);
+        nose.position.set(0, 0.1, sz * 1.65);
+        boat.add(nose);
+      }
+      // Bangku & dayung kayu.
+      for (const bz of [-0.55, 0.55]) {
+        const bench = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.08, 0.28), trimMat);
+        bench.position.set(0, 0.28, bz);
+        boat.add(bench);
+      }
+      const oar = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.1, 6), trimMat);
+      oar.rotation.x = Math.PI / 2;
+      oar.rotation.z = 0.16;
+      oar.position.set(0.32, 0.36, 0.05);
+      boat.add(oar);
+
+      const baseY = WATER_LEVEL + 0.02;
+      boat.position.set(x, baseY, z);
+      boat.rotation.y = rotY;
+      this.scene.add(boat);
+      this.boats.push({ group: boat, baseY, baseRotY: rotY, phase });
+    };
+
+    // Dermaga & perahu di tepi timur Danau Barat (dekat titik teleport Tepi Danau).
+    makePier(-59.2, 42.0, -1, 0, 7.8);
+    makeBoat(-65.8, 45.2, 0.45, 0.6);
+
+    // Dermaga & perahu di Pantai Selatan.
+    makePier(114.2, 124.2, 1, 1, 8.6);
+    makeBoat(118.2, 132.4, 2.35, 2.4);
+  }
+
+  // ---------- Semak, Jamur Bercahaya Malam, & Gugus Kristal (InstancedMesh) ----------
+
+  private buildNatureDecor(): void {
+    const rng = mulberry32(4099);
+
+    // 1. Semak rimbun (Bushes) — 1 InstancedMesh (2 gumpalan per semak).
+    const bushGeo = new THREE.IcosahedronGeometry(0.62, 1);
+    const bushMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+    const bushTransforms: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+    const bushPalette = [new THREE.Color(0x3a8448), new THREE.Color(0x499a56), new THREE.Color(0x55a85f)];
+    let bushes = 0;
+    let tries = 0;
+    while (bushes < 110 && tries < 2200) {
+      tries++;
+      const x = (rng() - 0.5) * 330;
+      const z = (rng() - 0.5) * 330;
+      const h = terrainHeight(x, z);
+      if (h < 1.6 || h > 24) continue;
+      if (slopeAt(x, z).mag > 0.68) continue;
+      if (Math.hypot(x - PLACES.village.x, z - PLACES.village.z) < 20) continue;
+      if (Math.hypot(x - PLACES.ruins.x, z - PLACES.ruins.z) < 20) continue;
+      if (Math.hypot(x - PLACES.lake.x, z - PLACES.lake.z) < 24) continue;
+      if (!this.isClearOfKeyPoints(x, z, 5.5)) continue;
+
+      const baseScale = 0.72 + rng() * 0.78;
+      const col = bushPalette[bushes % bushPalette.length];
+      for (let lobe = 0; lobe < 2; lobe++) {
+        const ox = lobe === 0 ? 0 : (rng() - 0.5) * 0.65 * baseScale;
+        const oz = lobe === 0 ? 0 : (rng() - 0.5) * 0.65 * baseScale;
+        const sc = lobe === 0 ? baseScale : baseScale * (0.65 + rng() * 0.25);
+        this._dummy.position.set(x + ox, h + sc * 0.36, z + oz);
+        this._dummy.rotation.set(rng() * 0.5, rng() * Math.PI * 2, rng() * 0.5);
+        this._dummy.scale.set(sc * 1.15, sc * 0.78, sc * 1.05);
+        this._dummy.updateMatrix();
+        bushTransforms.push({ m: this._dummy.matrix.clone(), c: col });
+      }
+      bushes++;
+    }
+    if (bushTransforms.length > 0) {
+      const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushTransforms.length);
+      bushInst.receiveShadow = true;
+      bushTransforms.forEach((b, i) => {
+        bushInst.setMatrixAt(i, b.m);
+        bushInst.setColorAt(i, b.c);
+      });
+      bushInst.instanceMatrix.needsUpdate = true;
+      if (bushInst.instanceColor) bushInst.instanceColor.needsUpdate = true;
+      this.scene.add(bushInst);
+    }
+
+    // 2. Jamur bercahaya malam (Night-glowing Mushrooms) — 2 InstancedMesh (batang + tudung).
+    const stemGeo = new THREE.CylinderGeometry(0.055, 0.085, 0.34, 6);
+    const stemMat = pbr(0xe8e2d0, { roughness: 0.85 });
+    const capGeo = new THREE.ConeGeometry(0.24, 0.19, 7);
+    const capMat = new THREE.MeshStandardMaterial({
+      color: 0x62f0d4,
+      emissive: 0x2de8c8,
+      emissiveIntensity: 0.2,
+      roughness: 0.45,
+      metalness: 0.05,
+    });
+    this.mushroomCapMat = capMat;
+
+    const mushCoords: { x: number; y: number; z: number; sc: number; tiltX: number; tiltZ: number; col: THREE.Color }[] = [];
+    const mushPalette = [new THREE.Color(0x5ef2d6), new THREE.Color(0x7cc8ff), new THREE.Color(0xb692ff)];
+    tries = 0;
+    while (mushCoords.length < 86 && tries < 2200) {
+      tries++;
+      // Sebagian tersebar di tepi danau & hutan, sebagian di seluruh padang.
+      let x: number;
+      let z: number;
+      if (mushCoords.length < 30) {
+        const ang = rng() * Math.PI * 2;
+        const rad = 24 + rng() * 20;
+        x = PLACES.lake.x + Math.cos(ang) * rad;
+        z = PLACES.lake.z + Math.sin(ang) * rad;
+      } else {
+        x = (rng() - 0.5) * 310;
+        z = (rng() - 0.5) * 310;
+      }
+      const h = terrainHeight(x, z);
+      if (h < 1.1 || h > 22) continue;
+      if (slopeAt(x, z).mag > 0.72) continue;
+      if (Math.hypot(x - PLACES.village.x, z - PLACES.village.z) < 17) continue;
+      if (!this.isClearOfKeyPoints(x, z, 4.5)) continue;
+      mushCoords.push({
+        x,
+        y: h,
+        z,
+        sc: 0.75 + rng() * 0.95,
+        tiltX: (rng() - 0.5) * 0.26,
+        tiltZ: (rng() - 0.5) * 0.26,
+        col: mushPalette[mushCoords.length % mushPalette.length],
+      });
+    }
+    if (mushCoords.length > 0) {
+      const stemInst = new THREE.InstancedMesh(stemGeo, stemMat, mushCoords.length);
+      const capInst = new THREE.InstancedMesh(capGeo, capMat, mushCoords.length);
+      mushCoords.forEach((m, i) => {
+        this._dummy.position.set(m.x, m.y + 0.15 * m.sc, m.z);
+        this._dummy.rotation.set(m.tiltX, i * 1.1, m.tiltZ);
+        this._dummy.scale.setScalar(m.sc);
+        this._dummy.updateMatrix();
+        stemInst.setMatrixAt(i, this._dummy.matrix);
+
+        this._dummy.position.set(m.x, m.y + 0.34 * m.sc, m.z);
+        this._dummy.updateMatrix();
+        capInst.setMatrixAt(i, this._dummy.matrix);
+        capInst.setColorAt(i, m.col);
+      });
+      stemInst.instanceMatrix.needsUpdate = true;
+      capInst.instanceMatrix.needsUpdate = true;
+      if (capInst.instanceColor) capInst.instanceColor.needsUpdate = true;
+      this.scene.add(stemInst);
+      this.scene.add(capInst);
+    }
+
+    // 3. Gugus kristal di lereng gunung & sekitar Reruntuhan — 1 InstancedMesh.
+    const crystalGeo = new THREE.CylinderGeometry(0.02, 0.24, 1.35, 5);
+    const crystalMat = new THREE.MeshStandardMaterial({
+      color: 0xa2e6ff,
+      emissive: 0x45b8f0,
+      emissiveIntensity: 0.35,
+      roughness: 0.18,
+      metalness: 0.25,
+    });
+    this.crystalMat = crystalMat;
+
+    const shardTransforms: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+    const crystalPalette = [new THREE.Color(0x88e6ff), new THREE.Color(0x74c2ff), new THREE.Color(0xbfa0ff)];
+    const addCluster = (cx: number, cy: number, cz: number, colorIdx: number) => {
+      const shards = 3;
+      const col = crystalPalette[colorIdx % crystalPalette.length];
+      for (let s = 0; s < shards; s++) {
+        const ang = (s / shards) * Math.PI * 2 + rng() * 0.7;
+        const sc = (s === 0 ? 1.05 : 0.65) + rng() * 0.45;
+        this._dummy.position.set(cx + Math.cos(ang) * 0.28, cy + sc * 0.48, cz + Math.sin(ang) * 0.28);
+        this._dummy.rotation.set(Math.sin(ang) * (0.22 + rng() * 0.28), rng() * Math.PI, -Math.cos(ang) * (0.22 + rng() * 0.28));
+        this._dummy.scale.set(sc * 0.85, sc * 1.15, sc * 0.85);
+        this._dummy.updateMatrix();
+        shardTransforms.push({ m: this._dummy.matrix.clone(), c: col });
+      }
+    };
+
+    // Lereng gunung.
+    let cClusters = 0;
+    tries = 0;
+    while (cClusters < 28 && tries < 900) {
+      tries++;
+      const ang = rng() * Math.PI * 2;
+      const rad = 16 + rng() * 44;
+      const x = PLACES.mountain.x + Math.cos(ang) * rad;
+      const z = PLACES.mountain.z + Math.sin(ang) * rad;
+      const h = terrainHeight(x, z);
+      if (h < 14 || h > 54) continue;
+      if (!this.isClearOfKeyPoints(x, z, 6.0)) continue;
+      addCluster(x, h, z, cClusters);
+      cClusters++;
+    }
+    // Lereng & sekeliling Reruntuhan Boss.
+    let rClusters = 0;
+    tries = 0;
+    while (rClusters < 16 && tries < 600) {
+      tries++;
+      const ang = rng() * Math.PI * 2;
+      const rad = 20 + rng() * 18;
+      const x = PLACES.ruins.x + Math.cos(ang) * rad;
+      const z = PLACES.ruins.z + Math.sin(ang) * rad;
+      const h = terrainHeight(x, z);
+      if (h < 2.2) continue;
+      if (!this.isClearOfKeyPoints(x, z, 6.5)) continue;
+      addCluster(x, h, z, rClusters + 1);
+      rClusters++;
+    }
+
+    if (shardTransforms.length > 0) {
+      const crystalInst = new THREE.InstancedMesh(crystalGeo, crystalMat, shardTransforms.length);
+      shardTransforms.forEach((s, i) => {
+        crystalInst.setMatrixAt(i, s.m);
+        crystalInst.setColorAt(i, s.c);
+      });
+      crystalInst.instanceMatrix.needsUpdate = true;
+      if (crystalInst.instanceColor) crystalInst.instanceColor.needsUpdate = true;
+      this.scene.add(crystalInst);
+    }
+  }
+
+  // ---------- Kehidupan Sekitar (Kupu-kupu, Kunang-kunang, 5 Burung) ----------
+
+  private buildAmbientLife(): void {
+    const rng = mulberry32(6123);
+
+    // 1. Kupu-kupu siang (2 InstancedMesh: sayap kiri & sayap kanan).
+    const butterflyCount = 22;
+    const leftWingGeo = new THREE.PlaneGeometry(0.18, 0.14).rotateX(-Math.PI / 2).translate(-0.09, 0, 0);
+    const rightWingGeo = new THREE.PlaneGeometry(0.18, 0.14).rotateX(-Math.PI / 2).translate(0.09, 0, 0);
+    const wingMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    this.butterflyLeft = new THREE.InstancedMesh(leftWingGeo, wingMat, butterflyCount);
+    this.butterflyRight = new THREE.InstancedMesh(rightWingGeo, wingMat, butterflyCount);
+    this.butterflyLeft.frustumCulled = false;
+    this.butterflyRight.frustumCulled = false;
+
+    const bfPalette = [
+      new THREE.Color(0xffe04a),
+      new THREE.Color(0x6ad8ff),
+      new THREE.Color(0xff84ba),
+      new THREE.Color(0xffa43c),
+      new THREE.Color(0xd29aff),
+    ];
+    for (let i = 0; i < butterflyCount; i++) {
+      // Fokus di sekitar Desa Angin & padang bunga sekitar.
+      const aroundVillage = i < 12;
+      const cx = aroundVillage ? PLACES.village.x + (rng() - 0.5) * 42 : (rng() - 0.5) * 140;
+      const cz = aroundVillage ? PLACES.village.z + (rng() - 0.5) * 42 : (rng() - 0.5) * 140;
+      const baseH = Math.max(1.8, terrainHeight(cx, cz));
+      this.butterflies.push({
+        cx,
+        cy: baseH + 1.1 + rng() * 1.6,
+        cz,
+        rx: 2.2 + rng() * 3.8,
+        rz: 2.2 + rng() * 3.8,
+        speed: 0.55 + rng() * 0.55,
+        flapSpeed: 13 + rng() * 6,
+        phase: rng() * Math.PI * 2,
+      });
+      const col = bfPalette[i % bfPalette.length];
+      this.butterflyLeft.setColorAt(i, col);
+      this.butterflyRight.setColorAt(i, col);
+    }
+    if (this.butterflyLeft.instanceColor) this.butterflyLeft.instanceColor.needsUpdate = true;
+    if (this.butterflyRight.instanceColor) this.butterflyRight.instanceColor.needsUpdate = true;
+    this.scene.add(this.butterflyLeft);
+    this.scene.add(this.butterflyRight);
+
+    // 2. Kunang-kunang malam (1 InstancedMesh berkedip kuning-hijau hangat).
+    const fireflyCount = 34;
+    const ffGeo = new THREE.OctahedronGeometry(0.068, 0);
+    const ffMat = new THREE.MeshBasicMaterial({
+      color: 0xdfff68,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.fireflyInst = new THREE.InstancedMesh(ffGeo, ffMat, fireflyCount);
+    this.fireflyInst.frustumCulled = false;
+    for (let i = 0; i < fireflyCount; i++) {
+      let cx: number;
+      let cz: number;
+      if (i < 16) {
+        cx = PLACES.village.x + (rng() - 0.5) * 44;
+        cz = PLACES.village.z + (rng() - 0.5) * 44;
+      } else if (i < 25) {
+        const ang = rng() * Math.PI * 2;
+        const rad = 22 + rng() * 18;
+        cx = PLACES.lake.x + Math.cos(ang) * rad;
+        cz = PLACES.lake.z + Math.sin(ang) * rad;
+      } else {
+        cx = (rng() - 0.5) * 140;
+        cz = (rng() - 0.5) * 140;
+      }
+      const baseH = Math.max(1.2, terrainHeight(cx, cz));
+      this.fireflies.push({
+        cx,
+        cy: baseH + 0.8 + rng() * 2.2,
+        cz,
+        ampX: 1.4 + rng() * 2.2,
+        ampY: 0.4 + rng() * 0.7,
+        ampZ: 1.4 + rng() * 2.2,
+        speed: 0.4 + rng() * 0.5,
+        blinkSpeed: 2.2 + rng() * 2.8,
+        phase: rng() * Math.PI * 2,
+      });
+    }
+    this.scene.add(this.fireflyInst);
+
+    // 3. 5 Burung pulau melingkar tinggi di langit dengan kepakan sayap sederhana.
+    const birdBodyMat = pbr(0xf5f5f2, { roughness: 0.75 });
+    const birdWingMat = pbr(0xd8e0ea, { roughness: 0.78 });
+    const birdTipMat = pbr(0x3a4252, { roughness: 0.8 });
+    const birdDefs = [
+      { cx: -32, cz: -66, radius: 42, y: 40, speed: 0.24, dir: 1 },
+      { cx: -70, cz: 32, radius: 48, y: 45, speed: 0.21, dir: -1 },
+      { cx: 10, cz: 0, radius: 58, y: 50, speed: 0.19, dir: 1 },
+      { cx: 56, cz: -38, radius: 46, y: 56, speed: 0.22, dir: -1 },
+      { cx: 24, cz: 102, radius: 44, y: 43, speed: 0.23, dir: 1 },
+    ];
+    for (let i = 0; i < birdDefs.length; i++) {
+      const bd = birdDefs[i];
+      const bg = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.ConeGeometry(0.16, 1.05, 6), birdBodyMat);
+      body.rotation.x = Math.PI / 2;
+      bg.add(body);
+      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.04, 0.34), birdTipMat);
+      tail.position.set(0, 0, -0.58);
+      bg.add(tail);
+
+      const wingL = new THREE.Group();
+      wingL.position.set(-0.1, 0.02, 0.05);
+      const wLMesh = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.04, 0.34), birdWingMat);
+      wLMesh.position.x = -0.52;
+      wingL.add(wLMesh);
+      const wLTip = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.035, 0.22), birdTipMat);
+      wLTip.position.set(-1.14, 0, -0.05);
+      wingL.add(wLTip);
+      bg.add(wingL);
+
+      const wingR = new THREE.Group();
+      wingR.position.set(0.1, 0.02, 0.05);
+      const wRMesh = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.04, 0.34), birdWingMat);
+      wRMesh.position.x = 0.52;
+      wingR.add(wRMesh);
+      const wRTip = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.035, 0.22), birdTipMat);
+      wRTip.position.set(1.14, 0, -0.05);
+      wingR.add(wRTip);
+      bg.add(wingR);
+
+      bg.scale.setScalar(1.25);
+      this.scene.add(bg);
+      this.birds.push({
+        group: bg,
+        wingL,
+        wingR,
+        cx: bd.cx,
+        cz: bd.cz,
+        radius: bd.radius,
+        y: bd.y,
+        speed: bd.speed,
+        phase: i * 1.35,
+        dir: bd.dir,
+      });
+    }
   }
 
   villageFire!: THREE.Group;
@@ -714,20 +1871,95 @@ export class World {
       this.colliders.push({ x: px, z: pz, r: 1.05 });
     }
 
-    // Dua tiang gerbang di sisi selatan (menghadap pulau).
-    for (const sx of [-3.2, 3.2]) {
-      const p = new THREE.Mesh(new THREE.BoxGeometry(1.5, 7, 1.5), mat);
-      p.position.set(cx + sx, cy + 3.5, cz - 17.5);
+    // Gerbang Batu Kuno & 2 anglo api menyala di pintu masuk Reruntuhan Boss.
+    const gateDarkMat = pbrT(0x9b9488, 'stone', 2, 2, { roughness: 0.92, normalScale: 0.95 });
+    for (const sx of [-3.4, 3.4]) {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.9, 2.3), gateDarkMat);
+      base.position.set(cx + sx, cy + 0.45, cz - 17.5);
+      base.castShadow = true;
+      base.receiveShadow = true;
+      this.scene.add(base);
+
+      const p = new THREE.Mesh(new THREE.BoxGeometry(1.65, 7.2, 1.65), mat);
+      p.position.set(cx + sx, cy + 4.05, cz - 17.5);
       p.castShadow = true;
       p.receiveShadow = true;
       this.scene.add(p);
-      this.colliders.push({ x: cx + sx, z: cz - 17.5, r: 1.2 });
+
+      const capital = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.6, 2.15), gateDarkMat);
+      capital.position.set(cx + sx, cy + 7.6, cz - 17.5);
+      capital.castShadow = true;
+      this.scene.add(capital);
+
+      this.colliders.push({ x: cx + sx, z: cz - 17.5, r: 1.25 });
     }
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(8.6, 1.1, 1.7), mat);
-    lintel.position.set(cx, cy + 7.4, cz - 17.5);
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(9.4, 1.25, 1.9), mat);
+    lintel.position.set(cx, cy + 8.35, cz - 17.5);
     lintel.castShadow = true;
     lintel.receiveShadow = true;
     this.scene.add(lintel);
+
+    const pediment = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.75, 1.5), gateDarkMat);
+    pediment.position.set(cx, cy + 9.2, cz - 17.5);
+    pediment.castShadow = true;
+    this.scene.add(pediment);
+
+    const runeMat = new THREE.MeshStandardMaterial({
+      color: 0xffc66e,
+      emissive: 0xff842b,
+      emissiveIntensity: 0.7,
+      roughness: 0.35,
+      metalness: 0.15,
+    });
+    this.ruinsRuneMat = runeMat;
+    const keystone = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), runeMat);
+    keystone.position.set(cx, cy + 8.35, cz - 18.5);
+    this.scene.add(keystone);
+
+    // 2 anglo api menyala mengapit gerbang batu kuno.
+    const brazierBowlMat = pbr(0x3f3c3a, { metalness: 0.7, roughness: 0.4 });
+    for (const sx of [-5.4, 5.4]) {
+      const bx = cx + sx;
+      const bz = cz - 18.8;
+      const by = terrainHeight(bx, bz);
+      const bg = new THREE.Group();
+
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.65, 1.35, 8), gateDarkMat);
+      ped.position.y = 0.675;
+      ped.castShadow = true;
+      ped.receiveShadow = true;
+      bg.add(ped);
+
+      const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.42, 0.48, 10), brazierBowlMat);
+      bowl.position.y = 1.55;
+      bowl.castShadow = true;
+      bg.add(bowl);
+
+      const fOuter = new THREE.Mesh(
+        new THREE.ConeGeometry(0.46, 1.15, 7),
+        new THREE.MeshBasicMaterial({ color: 0xff7426, transparent: true, opacity: 0.9 }),
+      );
+      fOuter.position.y = 2.25;
+      bg.add(fOuter);
+      this.ruinsBrazierFlames.push(fOuter);
+
+      const fInner = new THREE.Mesh(
+        new THREE.ConeGeometry(0.24, 0.72, 6),
+        new THREE.MeshBasicMaterial({ color: 0xffe47c, transparent: true, opacity: 0.95 }),
+      );
+      fInner.position.y = 2.12;
+      bg.add(fInner);
+      this.ruinsBrazierFlames.push(fInner);
+
+      const light = new THREE.PointLight(0xff8e36, 12, 16, 2);
+      light.position.set(0, 2.45, 0);
+      bg.add(light);
+      this.ruinsBrazierLights.push(light);
+
+      bg.position.set(bx, by, bz);
+      this.scene.add(bg);
+      this.colliders.push({ x: bx, z: bz, r: 0.75 });
+    }
 
     // Balok batu tumbang.
     const blockMat = pbrT(0xb0aaa0, 'stone', 1, 1, { roughness: 0.92, normalScale: 0.95 });
@@ -966,8 +2198,29 @@ export class World {
     return best;
   }
 
-  nearNpc(pos: THREE.Vector3, range = 3.2): boolean {
-    return Math.hypot(this.npcPos.x - pos.x, this.npcPos.z - pos.z) < range;
+  nearNpc(pos: THREE.Vector3, radius = 3.2): WorldNpc | null {
+    let best: WorldNpc | null = null;
+    let bd = radius;
+    for (const n of this.npcs) {
+      const d = Math.hypot(n.pos.x - pos.x, n.pos.z - pos.z);
+      if (d < bd) {
+        bd = d;
+        best = n;
+      }
+    }
+    return best;
+  }
+
+  setNpcMarker(id: string, state: NpcMarkerState): void {
+    const npc = this.npcs.find((n) => n.id === id);
+    if (!npc) return;
+    npc.markerState = state;
+    if (state === 'none') {
+      npc.markerSprite.visible = false;
+    } else {
+      npc.markerSprite.material = this.npcMarkerMats[state];
+      npc.markerSprite.visible = true;
+    }
   }
 
   /** Mengaktifkan titik teleport yang disentuh. */
@@ -1204,6 +2457,143 @@ export class World {
       const glowMat = c.glow.material as THREE.MeshBasicMaterial;
       glowMat.opacity = c.opened ? 0.0 : 0.28 + Math.sin(time * 3 + c.pos.x) * 0.12;
       c.group.position.y = c.pos.y + (c.locked ? 0 : Math.sin(time * 2 + c.pos.z) * 0.02);
+    }
+
+    // Kincir angin Desa Angin berputar halus.
+    if (this.windmillBlades) {
+      this.windmillBlades.rotation.z -= dt * 0.92;
+    }
+
+    // Lentera desa, jamur malam, kristal, dan anglo api Reruntuhan menyesuaikan siang-malam.
+    const nf = 1 - df;
+    if (this.lanternGlassMat) {
+      this.lanternGlassMat.emissiveIntensity = 0.14 + nf * 2.45;
+    }
+    const villageLightActive = nf > 0.03;
+    const villageLightIntensity = nf * 14;
+    for (let i = 0; i < this.villageLights.length; i++) {
+      const pl = this.villageLights[i];
+      pl.visible = villageLightActive;
+      if (villageLightActive) {
+        pl.intensity = villageLightIntensity * (0.94 + Math.sin(time * 6 + i * 2.1) * 0.06);
+      }
+    }
+    if (this.mushroomCapMat) {
+      this.mushroomCapMat.emissiveIntensity = 0.14 + nf * 1.95;
+    }
+    if (this.crystalMat) {
+      this.crystalMat.emissiveIntensity = 0.28 + nf * 0.95 + Math.sin(time * 1.8) * 0.06;
+    }
+    if (this.ruinsRuneMat) {
+      this.ruinsRuneMat.emissiveIntensity = 0.55 + nf * 1.15 + Math.sin(time * 2.4) * 0.15;
+    }
+    for (let i = 0; i < this.ruinsBrazierFlames.length; i++) {
+      const f = this.ruinsBrazierFlames[i];
+      f.scale.set(
+        1 + Math.sin(time * 13 + i * 1.7) * 0.14,
+        1 + Math.sin(time * 9.5 + i * 2.3) * 0.22,
+        1 + Math.cos(time * 11 + i * 1.3) * 0.14,
+      );
+    }
+    for (let i = 0; i < this.ruinsBrazierLights.length; i++) {
+      this.ruinsBrazierLights[i].intensity = (8 + nf * 14) * (0.92 + Math.sin(time * 11 + i * 2.7) * 0.08);
+    }
+
+    // Perahu bergoyang lembut di air Danau Barat & Pantai Selatan.
+    for (let i = 0; i < this.boats.length; i++) {
+      const b = this.boats[i];
+      b.group.position.y = b.baseY + Math.sin(time * 1.5 + b.phase) * 0.06;
+      b.group.rotation.x = Math.sin(time * 1.2 + b.phase) * 0.045;
+      b.group.rotation.z = Math.cos(time * 1.45 + b.phase * 1.3) * 0.055;
+      b.group.rotation.y = b.baseRotY + Math.sin(time * 0.55 + b.phase) * 0.04;
+    }
+
+    // Animasi idle NPC (napas halus, tolehan kepala, dan marker quest mengambang).
+    for (let i = 0; i < this.npcAnims.length; i++) {
+      const na = this.npcAnims[i];
+      na.torso.scale.y = 1 + Math.sin(time * 2.1 + na.phase) * 0.014;
+      na.head.rotation.y = Math.sin(time * 0.75 + na.phase) * 0.24;
+      na.head.rotation.x = Math.sin(time * 0.45 + na.phase * 1.7) * 0.05;
+      if (na.marker.visible) {
+        na.marker.position.y = na.markerBaseY + Math.sin(time * 2.8 + na.phase) * 0.12;
+      }
+    }
+
+    // Kupu-kupu siang hari.
+    if (this.butterflyLeft && this.butterflyRight) {
+      const bVis = df > 0.12;
+      this.butterflyLeft.visible = bVis;
+      this.butterflyRight.visible = bVis;
+      if (bVis) {
+        const sc = Math.min(1, (df - 0.12) / 0.25);
+        this._dummy.rotation.order = 'YXZ';
+        for (let i = 0; i < this.butterflies.length; i++) {
+          const b = this.butterflies[i];
+          const t = time * b.speed + b.phase;
+          const x = b.cx + Math.sin(t) * b.rx;
+          const z = b.cz + Math.sin(t * 2) * 0.5 * b.rz;
+          const y = b.cy + Math.sin(t * 2.7 + b.phase) * 0.45;
+          const vx = Math.cos(t) * b.rx * b.speed;
+          const vz = Math.cos(t * 2) * b.rz * b.speed;
+          const yaw = Math.atan2(vx, vz);
+          const flap = Math.sin(time * b.flapSpeed + b.phase) * 0.92;
+
+          this._dummy.position.set(x, y, z);
+          this._dummy.scale.setScalar(sc);
+          this._dummy.rotation.set(0, yaw, flap);
+          this._dummy.updateMatrix();
+          this.butterflyLeft.setMatrixAt(i, this._dummy.matrix);
+
+          this._dummy.rotation.set(0, yaw, -flap);
+          this._dummy.updateMatrix();
+          this.butterflyRight.setMatrixAt(i, this._dummy.matrix);
+        }
+        this._dummy.rotation.order = 'XYZ';
+        this.butterflyLeft.instanceMatrix.needsUpdate = true;
+        this.butterflyRight.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // Kunang-kunang malam hari.
+    if (this.fireflyInst) {
+      const fVis = nf > 0.08;
+      this.fireflyInst.visible = fVis;
+      if (fVis) {
+        for (let i = 0; i < this.fireflies.length; i++) {
+          const f = this.fireflies[i];
+          const t = time * f.speed + f.phase;
+          this._dummy.position.set(
+            f.cx + Math.sin(t) * f.ampX,
+            f.cy + Math.sin(t * 1.6 + f.phase) * f.ampY,
+            f.cz + Math.cos(t * 0.85) * f.ampZ,
+          );
+          const blink = 0.28 + 0.95 * Math.pow(0.5 + 0.5 * Math.sin(time * f.blinkSpeed + f.phase), 2);
+          this._dummy.rotation.set(0, time + f.phase, 0);
+          this._dummy.scale.setScalar(nf * blink);
+          this._dummy.updateMatrix();
+          this.fireflyInst.setMatrixAt(i, this._dummy.matrix);
+        }
+        this.fireflyInst.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    // 5 burung melingkar di langit pulau dengan kepakan sayap.
+    for (let i = 0; i < this.birds.length; i++) {
+      const bird = this.birds[i];
+      const ang = time * bird.speed * bird.dir + bird.phase;
+      const x = bird.cx + Math.cos(ang) * bird.radius;
+      const z = bird.cz + Math.sin(ang) * bird.radius;
+      const y = bird.y + Math.sin(time * 0.65 + bird.phase) * 1.6;
+      const dx = -Math.sin(ang) * bird.dir;
+      const dz = Math.cos(ang) * bird.dir;
+      bird.group.position.set(x, y, z);
+      bird.group.rotation.y = Math.atan2(dx, dz);
+      bird.group.rotation.z = -0.18 * bird.dir;
+
+      const glide = Math.sin(time * 0.6 + bird.phase) < -0.35;
+      const flap = glide ? 0.08 : Math.sin(time * 7.2 + bird.phase) * 0.58;
+      bird.wingL.rotation.z = -flap;
+      bird.wingR.rotation.z = flap;
     }
   }
 }

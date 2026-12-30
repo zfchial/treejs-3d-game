@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { ELEMENTS, ELEMENT_BY_ID, CONFIG, type ElementId } from './config';
 import { terrainHeight, slopeAt } from './terrain';
-import type { Waypoint, Chest } from './world';
+import type { Waypoint, Chest, WorldNpc } from './world';
 import type { Enemy } from './enemies';
+import type { QuestTrackerItem } from './quests';
 
 export interface HudFrame {
   hp: number;
@@ -26,6 +27,7 @@ export interface MinimapState {
   waypoints: Waypoint[];
   chests: Chest[];
   boss: Enemy;
+  npcs?: WorldNpc[];
 }
 
 function $(id: string): HTMLElement {
@@ -39,6 +41,7 @@ export class UI {
   private elCds = new Map<ElementId, HTMLDivElement>();
   private toastTimer = 0;
   private ultiBannerTimer = 0;
+  private bossBannerTimer = 0;
   private skillFxTimer = 0;
   private skillPopTimer = 0;
   private nudgeTimers = new Map<'skillE' | 'skillQ', number>();
@@ -483,10 +486,65 @@ export class UI {
     el.style.background = `conic-gradient(${ratio < 0.2 ? '#ff8a6a' : '#ffe08a'} ${deg}deg, rgba(255,255,255,0.18) ${deg}deg)`;
   }
 
-  updateBoss(visible: boolean, ratio: number): void {
+  updateBoss(visible: boolean, ratio: number, enraged = false): void {
     const bar = $('bossbar');
     bar.classList.toggle('hidden', !visible);
+    bar.classList.toggle('enraged', visible && enraged);
+    $('bossphase').classList.toggle('hidden', !(visible && enraged));
     if (visible) $('bossfill').style.width = `${Math.max(0, Math.min(1, ratio)) * 100}%`;
+  }
+
+  showBossBanner(title: string, subtitle: string, enraged = false): void {
+    const banner = $('bossbanner');
+    $('bossbtitle').textContent = title.toUpperCase();
+    $('bossbsub').textContent = subtitle;
+    banner.classList.toggle('enraged', enraged);
+    banner.classList.remove('hidden', 'play');
+    void banner.offsetWidth;
+    banner.classList.add('play');
+    window.clearTimeout(this.bossBannerTimer);
+    this.bossBannerTimer = window.setTimeout(() => {
+      banner.classList.add('hidden');
+      banner.classList.remove('play');
+    }, 2400);
+  }
+
+  updateQuests(items: QuestTrackerItem[]): void {
+    const box = $('questbox');
+    const list = $('questlist');
+    if (!items.length) {
+      box.classList.add('hidden');
+      list.innerHTML = '';
+      return;
+    }
+    box.classList.remove('hidden');
+    list.innerHTML = '';
+    for (const q of items) {
+      const row = document.createElement('div');
+      row.className = 'qitem' + (q.ready ? ' ready' : '');
+
+      const top = document.createElement('div');
+      top.className = 'qrow';
+
+      const title = document.createElement('span');
+      title.className = 'qtitle';
+      title.textContent = q.title;
+
+      const prog = document.createElement('span');
+      prog.className = 'qprog';
+      prog.textContent = q.ready ? '✓ Lapor' : `${q.progress}/${q.target}`;
+
+      top.appendChild(title);
+      top.appendChild(prog);
+      row.appendChild(top);
+
+      const obj = document.createElement('div');
+      obj.className = 'qobj';
+      obj.textContent = q.ready ? `Temui ${q.npcName}` : q.objective;
+      row.appendChild(obj);
+
+      list.appendChild(row);
+    }
   }
 
   // ---------- Minimap ----------
@@ -528,6 +586,29 @@ export class UI {
       ctx.fillRect(-3.4, -3.4, 6.8, 6.8);
       ctx.strokeRect(-3.4, -3.4, 6.8, 6.8);
       ctx.restore();
+    }
+
+    // NPC.
+    if (s.npcs) {
+      for (const npc of s.npcs) {
+        const nx = toX(npc.pos.x);
+        const ny = toY(npc.pos.z);
+        const highlight = npc.markerState === 'new' || npc.markerState === 'ready';
+        if (highlight) {
+          ctx.strokeStyle = '#ffe066';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(nx, ny, 5.2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = highlight ? '#ffd54a' : '#6be89a';
+        ctx.beginPath();
+        ctx.arc(nx, ny, 3.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(12,24,20,0.9)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
     }
 
     // Bos.

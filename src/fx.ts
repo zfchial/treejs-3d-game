@@ -1408,4 +1408,400 @@ export class FX {
       mMat.opacity = 0.92 * (1 - k * k);
     });
   }
+
+  /** Gelombang auman bos berlapis + partikel energi naik. */
+  bossRoarWave(pos: Vec3Like, color: number): void {
+    const group = new THREE.Group();
+    group.position.set(pos.x, pos.y, pos.z);
+
+    // 3 gelombang kejut mengembang bertahap (tanah, cincin tengah, inti putih).
+    const r1Mat = this.addMat(color, 0.88);
+    const r1 = new THREE.Mesh(new THREE.RingGeometry(0.72, 1.0, 40).rotateX(-Math.PI / 2), r1Mat);
+    r1.position.y = -2.1;
+    group.add(r1);
+
+    const r2Mat = this.addMat(color, 0.82);
+    const r2 = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.11, 8, 36).rotateX(Math.PI / 2), r2Mat);
+    group.add(r2);
+
+    const r3Mat = this.addMat(0xfff0d4, 0.75);
+    const r3 = new THREE.Mesh(new THREE.RingGeometry(0.84, 0.98, 36).rotateX(-Math.PI / 2), r3Mat);
+    r3.position.y = -1.95;
+    group.add(r3);
+
+    // Denyut bola tekanan udara singkat.
+    const domeMat = this.addMat(color, 0.34);
+    const dome = new THREE.Mesh(new THREE.IcosahedronGeometry(1.0, 1), domeMat);
+    group.add(dome);
+
+    // Partikel energi naik berputar.
+    const pCount = 28;
+    const pPos = new Float32Array(pCount * 3);
+    const pMeta: { a: number; r: number; spdY: number; spdA: number; rExp: number }[] = [];
+    for (let i = 0; i < pCount; i++) {
+      const a = (i / pCount) * Math.PI * 2 + Math.random() * 0.3;
+      const r = 1.4 + Math.random() * 2.2;
+      pMeta.push({
+        a,
+        r,
+        spdY: 2.6 + Math.random() * 3.8,
+        spdA: 2.4 + Math.random() * 2.2,
+        rExp: 4.5 + Math.random() * 4.5,
+      });
+      pPos[i * 3] = Math.cos(a) * r;
+      pPos[i * 3 + 1] = -2.0 + Math.random() * 2.2;
+      pPos[i * 3 + 2] = Math.sin(a) * r;
+    }
+    const pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+    const pMat = new THREE.PointsMaterial({
+      color: 0xffdfaa,
+      size: 0.42,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      sizeAttenuation: true,
+    });
+    const pts = new THREE.Points(pGeo, pMat);
+    pts.frustumCulled = false;
+    group.add(pts);
+
+    this.add(group, 1.1, (k, dt) => {
+      const e1 = 1 - Math.pow(1 - k, 2.6);
+      const k2 = Math.max(0, Math.min(1, (k - 0.1) / 0.9));
+      const e2 = 1 - Math.pow(1 - k2, 2.4);
+      const k3 = Math.max(0, Math.min(1, (k - 0.2) / 0.8));
+      const e3 = 1 - Math.pow(1 - k3, 2.2);
+
+      r1.scale.setScalar(1.2 + e1 * 12.5);
+      r1Mat.opacity = 0.88 * (1 - k);
+
+      r2.scale.setScalar(0.9 + e2 * 9.5);
+      r2.position.y = e2 * 1.4;
+      r2Mat.opacity = 0.82 * (1 - k2);
+
+      r3.scale.setScalar(1.0 + e3 * 11.2);
+      r3Mat.opacity = 0.75 * (1 - k3);
+
+      dome.scale.setScalar(1.1 + e1 * 6.5);
+      domeMat.opacity = 0.34 * Math.max(0, 1 - k * 1.6);
+
+      for (let i = 0; i < pCount; i++) {
+        const m = pMeta[i];
+        m.a += m.spdA * dt;
+        const r = m.r + e1 * m.rExp;
+        pPos[i * 3] = Math.cos(m.a) * r;
+        pPos[i * 3 + 1] += m.spdY * dt;
+        pPos[i * 3 + 2] = Math.sin(m.a) * r;
+      }
+      pGeo.attributes.position.needsUpdate = true;
+      pMat.opacity = 0.95 * (1 - k * k);
+    });
+  }
+
+  /** Duri batu/kristal tajam yang meletus dari tanah + serpihan batu & debu. */
+  bossSpikeErupt(pos: Vec3Like, color: number): void {
+    const group = new THREE.Group();
+    group.position.set(pos.x, pos.y, pos.z);
+
+    // Cincin retakan menyala di pangkal duri.
+    const ringMat = this.addMat(color, 0.92);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 1.0, 24).rotateX(-Math.PI / 2), ringMat);
+    ring.position.y = 0.14;
+    group.add(ring);
+
+    // Pilar batu utama + 2 duri sisi miring + inti kristal berpendar.
+    const stoneMat = new THREE.MeshStandardMaterial({
+      color: 0x7a7368,
+      emissive: color,
+      emissiveIntensity: 0.45,
+      roughness: 0.78,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.98,
+      flatShading: true,
+    });
+    const crystalMat = new THREE.MeshStandardMaterial({
+      color,
+      emissive: color,
+      emissiveIntensity: 1.35,
+      roughness: 0.22,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.95,
+      flatShading: true,
+    });
+
+    const spikeRoot = new THREE.Group();
+    const mainH = 3.85;
+    const mainGeo = new THREE.ConeGeometry(0.76, mainH, 6);
+    mainGeo.translate(0, mainH * 0.5, 0);
+    const mainSpike = new THREE.Mesh(mainGeo, stoneMat);
+    mainSpike.rotation.y = Math.random() * Math.PI;
+    spikeRoot.add(mainSpike);
+
+    const coreH = 2.7;
+    const coreGeo = new THREE.ConeGeometry(0.42, coreH, 5);
+    coreGeo.translate(0, coreH * 0.5, 0);
+    const coreSpike = new THREE.Mesh(coreGeo, crystalMat);
+    coreSpike.position.set(0.18, 0.2, -0.14);
+    coreSpike.rotation.z = -0.18;
+    spikeRoot.add(coreSpike);
+
+    for (let i = 0; i < 2; i++) {
+      const a = i * Math.PI + Math.random() * 0.9;
+      const sh = 2.15 + i * 0.35;
+      const sGeo = new THREE.ConeGeometry(0.46, sh, 5);
+      sGeo.translate(0, sh * 0.5, 0);
+      const sub = new THREE.Mesh(sGeo, i === 0 ? stoneMat : crystalMat);
+      sub.position.set(Math.cos(a) * 0.58, -0.08, Math.sin(a) * 0.58);
+      sub.rotation.set(Math.sin(a) * 0.32, a, -Math.cos(a) * 0.32);
+      spikeRoot.add(sub);
+    }
+    spikeRoot.scale.set(0.85, 0.02, 0.85);
+    group.add(spikeRoot);
+
+    // Serpihan batu & debu terlontar ke atas.
+    const dCount = 16;
+    const dPos = new Float32Array(dCount * 3);
+    const dVel: number[] = [];
+    for (let i = 0; i < dCount; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.2 + Math.random() * 0.6;
+      dPos[i * 3] = Math.cos(a) * r;
+      dPos[i * 3 + 1] = 0.25 + Math.random() * 0.5;
+      dPos[i * 3 + 2] = Math.sin(a) * r;
+      const spd = 2.0 + Math.random() * 3.8;
+      dVel.push(Math.cos(a) * spd, 4.8 + Math.random() * 4.5, Math.sin(a) * spd);
+    }
+    const dGeo = new THREE.BufferGeometry();
+    dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+    const dMat = new THREE.PointsMaterial({
+      color: 0xd8c6a8,
+      map: getDustTexture(),
+      size: 0.55,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    const debris = new THREE.Points(dGeo, dMat);
+    debris.frustumCulled = false;
+    group.add(debris);
+
+    this.add(group, 0.95, (k, dt) => {
+      const erupt = k < 0.16 ? 1 - Math.pow(1 - k / 0.16, 3) : 1;
+      const sink = k > 0.68 ? 1 - (k - 0.68) / 0.32 : 1;
+      spikeRoot.scale.set(0.88 + 0.14 * erupt, Math.max(0.02, erupt * sink), 0.88 + 0.14 * erupt);
+      stoneMat.opacity = 0.98 * sink;
+      crystalMat.opacity = 0.95 * sink;
+      stoneMat.emissiveIntensity = 0.25 + 0.55 * (1 - k);
+
+      const re = 1 - Math.pow(1 - k, 2.5);
+      ring.scale.setScalar(0.8 + re * 2.4);
+      ringMat.opacity = 0.92 * (1 - k);
+
+      for (let i = 0; i < dCount; i++) {
+        dPos[i * 3] += dVel[i * 3] * dt;
+        dPos[i * 3 + 1] += dVel[i * 3 + 1] * dt;
+        dPos[i * 3 + 2] += dVel[i * 3 + 2] * dt;
+        dVel[i * 3 + 1] -= 13 * dt;
+      }
+      dGeo.attributes.position.needsUpdate = true;
+      dMat.opacity = 0.85 * (1 - k * k);
+    });
+  }
+
+  /** Jalur peringatan menyala di tanah sebelum gelombang duri batu meletus. */
+  bossTelegraphLine(start: Vec3Like, dirX: number, dirZ: number, length: number, dur: number, color: number): void {
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const yaw = Math.atan2(dirX / len, dirZ / len);
+
+    const group = new THREE.Group();
+    group.position.set(start.x, start.y + 0.2, start.z);
+    group.rotation.y = yaw;
+
+    // Pita bahaya utama di tengah jalur.
+    const fillMat = this.addMat(color, 0.36);
+    const fill = new THREE.Mesh(new THREE.PlaneGeometry(2.8, length).rotateX(-Math.PI / 2), fillMat);
+    fill.position.z = length * 0.5;
+    group.add(fill);
+
+    // Dua rel tepi menyala tajam.
+    const railMats: THREE.MeshBasicMaterial[] = [];
+    for (const sx of [-1, 1]) {
+      const rMat = this.addMat(0xffe0b2, 0.82);
+      railMats.push(rMat);
+      const rail = new THREE.Mesh(new THREE.PlaneGeometry(0.18, length).rotateX(-Math.PI / 2), rMat);
+      rail.position.set(sx * 1.42, 0.02, length * 0.5);
+      group.add(rail);
+    }
+
+    // 5 penanda titik letusan sejajar jalur.
+    const chevrons: { mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; baseZ: number }[] = [];
+    for (let i = 0; i < 5; i++) {
+      const z = (length / 5) * (i + 0.5);
+      const cMat = this.addMat(color, 0.78);
+      const cMesh = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.95, 16).rotateX(-Math.PI / 2), cMat);
+      cMesh.position.set(0, 0.04, z);
+      group.add(cMesh);
+      chevrons.push({ mesh: cMesh, mat: cMat, baseZ: z });
+    }
+
+    this.add(group, dur, (k) => {
+      const pulse = 0.7 + 0.3 * Math.sin(k * Math.PI * 8);
+      const fadeOut = k > 0.88 ? (1 - k) / 0.12 : 1;
+      const intensity = (0.55 + 0.45 * k) * pulse * fadeOut;
+
+      fillMat.opacity = 0.34 * intensity;
+      for (const rm of railMats) rm.opacity = 0.85 * intensity;
+      for (let i = 0; i < chevrons.length; i++) {
+        const wave = 0.75 + 0.4 * Math.sin(k * 14 - i * 0.9);
+        chevrons[i].mesh.scale.setScalar(0.85 + 0.32 * wave);
+        chevrons[i].mat.opacity = 0.82 * intensity;
+      }
+    });
+  }
+
+  /** Cincin pusaran batu & debu saat bos melakukan Putaran Badai Batu 360°. */
+  bossSpinAura(pos: Vec3Like, color: number, radius: number): void {
+    const group = new THREE.Group();
+    group.position.set(pos.x, pos.y + 1.4, pos.z);
+
+    const slashMat = this.addMat(color, 0.78);
+    const slashRing = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.62, radius, 36, 1, 0, Math.PI * 1.45).rotateX(-Math.PI / 2),
+      slashMat,
+    );
+    group.add(slashRing);
+
+    const groundMat = this.addMat(0xffe0aa, 0.56);
+    const groundRing = new THREE.Mesh(new THREE.RingGeometry(radius * 0.78, radius * 0.96, 36).rotateX(-Math.PI / 2), groundMat);
+    groundRing.position.y = -1.2;
+    group.add(groundRing);
+
+    // 6 bongkahan batu kecil mengorbit cepat.
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0x857c70,
+      emissive: color,
+      emissiveIntensity: 0.35,
+      roughness: 0.85,
+      transparent: true,
+      opacity: 0.92,
+      flatShading: true,
+    });
+    const rocks: { mesh: THREE.Mesh; a: number; r: number; y: number }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const r = radius * (0.72 + (i % 2) * 0.2);
+      const y = -0.6 + (i % 3) * 0.65;
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28 + (i % 2) * 0.1, 0), rockMat);
+      rock.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
+      group.add(rock);
+      rocks.push({ mesh: rock, a, r, y });
+    }
+
+    // Debu berputar di sekitar lingkaran.
+    const pCount = 16;
+    const pPos = new Float32Array(pCount * 3);
+    const pAng: number[] = [];
+    const pRad: number[] = [];
+    for (let i = 0; i < pCount; i++) {
+      const a = (i / pCount) * Math.PI * 2;
+      const r = radius * (0.65 + Math.random() * 0.35);
+      pAng.push(a);
+      pRad.push(r);
+      pPos[i * 3] = Math.cos(a) * r;
+      pPos[i * 3 + 1] = -0.9 + Math.random() * 1.8;
+      pPos[i * 3 + 2] = Math.sin(a) * r;
+    }
+    const pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+    const pMat = new THREE.PointsMaterial({
+      color: 0xe4d4b8,
+      map: getDustTexture(),
+      size: 0.62,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    const dust = new THREE.Points(pGeo, pMat);
+    dust.frustumCulled = false;
+    group.add(dust);
+
+    this.add(group, 0.42, (k, dt) => {
+      const fade = k < 0.15 ? k / 0.15 : 1 - (k - 0.15) / 0.85;
+      slashRing.rotation.y += dt * 15;
+      groundRing.rotation.y -= dt * 9;
+      slashRing.scale.setScalar(0.88 + k * 0.18);
+      slashMat.opacity = 0.78 * fade;
+      groundMat.opacity = 0.56 * fade;
+      rockMat.opacity = 0.92 * fade;
+
+      for (const rk of rocks) {
+        rk.a += dt * 12;
+        rk.mesh.position.set(Math.cos(rk.a) * rk.r, rk.y + k * 0.35, Math.sin(rk.a) * rk.r);
+        rk.mesh.rotation.x += dt * 8;
+        rk.mesh.rotation.y += dt * 10;
+      }
+      for (let i = 0; i < pCount; i++) {
+        pAng[i] += dt * 9;
+        pPos[i * 3] = Math.cos(pAng[i]) * pRad[i];
+        pPos[i * 3 + 1] += dt * 1.1;
+        pPos[i * 3 + 2] = Math.sin(pAng[i]) * pRad[i];
+      }
+      pGeo.attributes.position.needsUpdate = true;
+      pMat.opacity = 0.68 * fade;
+    });
+  }
+
+  /** Jejak percikan elemen halus untuk proyektil Penyihir Roh. */
+  mageOrbTrail(pos: Vec3Like, color: number): void {
+    const group = new THREE.Group();
+    group.position.set(pos.x, pos.y, pos.z);
+
+    const wispMat = this.addMat(color, 0.65);
+    const wisp = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), wispMat);
+    group.add(wisp);
+
+    const count = 5;
+    const positions = new Float32Array(count * 3);
+    const vel: number[] = [];
+    for (let i = 0; i < count; i++) {
+      positions[i * 3] = (Math.random() - 0.5) * 0.22;
+      positions[i * 3 + 1] = (Math.random() - 0.5) * 0.22;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 0.22;
+      vel.push((Math.random() - 0.5) * 1.6, 0.5 + Math.random() * 1.1, (Math.random() - 0.5) * 1.6);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const pMat = new THREE.PointsMaterial({
+      color,
+      size: 0.22,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      sizeAttenuation: true,
+    });
+    const pts = new THREE.Points(geo, pMat);
+    pts.frustumCulled = false;
+    group.add(pts);
+
+    this.add(group, 0.26, (k, dt) => {
+      const fade = 1 - k;
+      wisp.scale.setScalar(Math.max(0.05, 1 - k * 0.85));
+      wisp.rotation.y += dt * 10;
+      wispMat.opacity = 0.65 * fade;
+      for (let i = 0; i < count; i++) {
+        positions[i * 3] += vel[i * 3] * dt;
+        positions[i * 3 + 1] += vel[i * 3 + 1] * dt;
+        positions[i * 3 + 2] += vel[i * 3 + 2] * dt;
+      }
+      geo.attributes.position.needsUpdate = true;
+      pMat.opacity = 0.9 * fade * fade;
+    });
+  }
 }

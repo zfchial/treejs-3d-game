@@ -103,6 +103,24 @@ export const ELEMENTS: ElementDef[] = [
 export const ELEMENT_ORDER: ElementId[] = ELEMENTS.map((e) => e.id);
 export const ELEMENT_BY_ID = Object.fromEntries(ELEMENTS.map((e) => [e.id, e])) as Record<ElementId, ElementDef>;
 
+const ENEMY_CONFIG = {
+  slime: { hp: 120, dmg: 55, respawn: 60 },
+  goblin: { hp: 250, dmg: 85, respawn: 60 },
+  wolf: { hp: 190, dmg: 75, respawn: 65 },
+  mage: { hp: 165, dmg: 85, respawn: 70 },
+  boss: {
+    hp: 3000,
+    respawn: 300,
+    slamDmg: 180,
+    throwDmg: 140,
+    spikeDmg: 150,
+    spinDmg: 95,
+    enrageAt: 0.5,
+    staggerAt: 700,
+    staggerDur: 3.2,
+  },
+};
+
 export const CONFIG = {
   // Pemain
   maxHp: 1000,
@@ -132,9 +150,12 @@ export const CONFIG = {
   dashDur: 0.22,
   dashCooldown: 0.95,
   // Musuh
-  slime: { hp: 120, dmg: 55, respawn: 60 },
-  goblin: { hp: 250, dmg: 85, respawn: 60 },
-  boss: { hp: 3000, respawn: 300, slamDmg: 180, throwDmg: 140, staggerAt: 700, staggerDur: 3.2 },
+  slime: ENEMY_CONFIG.slime,
+  goblin: ENEMY_CONFIG.goblin,
+  wolf: ENEMY_CONFIG.wolf,
+  mage: ENEMY_CONFIG.mage,
+  boss: ENEMY_CONFIG.boss,
+  enemies: ENEMY_CONFIG,
   enemyStatusDur: 4,
   startElement: 'anemo' as ElementId,
   dayLength: 600,

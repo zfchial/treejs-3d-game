@@ -11,6 +11,7 @@ import { ClassicalMusic, type MusicMood } from './music';
 import { EnemyManager, type CombatHooks } from './enemies';
 import { Player, SPAWN_POINT, type PlayerInput } from './player';
 import { UI } from './ui';
+import { QuestManager, type QuestProgressEvent } from './quests';
 import { loadSave, writeSave, clearSave, type SaveData } from './save';
 import { Net, resolveNetUrl, resolvePlayerName, type NetAnim } from './net';
 import { RemotePlayers } from './remote';
@@ -156,6 +157,33 @@ const music = new ClassicalMusic();
 music.setVolume(loadMusicVol());
 music.setMuted(loadMusicMuted());
 const world = new World(scene);
+const quests = new QuestManager();
+const knownLitTorches = new Set<string>();
+
+function resetKnownLitTorches(): void {
+  knownLitTorches.clear();
+  for (const t of world.torches) {
+    if (t.lit) knownLitTorches.add(t.id);
+  }
+}
+
+function syncQuestsUI(): void {
+  for (const npc of world.npcs) {
+    world.setNpcMarker(npc.id, quests.getNpcMarker(npc.id));
+  }
+  ui.updateQuests(quests.getTrackerList());
+}
+
+function handleQuestProgress(ev: QuestProgressEvent): void {
+  if (!ev.changed) return;
+  syncQuestsUI();
+  if (ev.readyQuests.length > 0) {
+    sfx.play('quest');
+    const q = ev.readyQuests[0];
+    ui.toast(`Misi siap lapor: ${q.title} — temui ${q.npcName}!`);
+  }
+  doSave();
+}
 
 let player: Player;
 let hitStopTimer = 0;
@@ -184,6 +212,12 @@ const hooks: CombatHooks = {
   },
   onBossDefeated: () => {
     saveState.bossDefeatedAt = Date.now();
+  },
+  onEnemyKilled: (type) => {
+    handleQuestProgress(quests.onEnemyKill(type));
+  },
+  onBossPhase: (title, subtitle, enraged) => {
+    ui.showBossBanner(title, subtitle, enraged);
   },
   addRupie: (amount, pos) => addRupie(amount, pos),
   playerPos: () => player.pos,
@@ -265,17 +299,6 @@ if (nameInput) {
   }
 }
 
-const NPC_LINES = [
-  'Selamat datang di Pulau Angin, pengembara!',
-  'Dulu pulau ini tenang. Sejak Golem Batu bangun di reruntuhan selatan, para slime dan goblin jadi berani turun ke desa.',
-  'Golem itu lemah saat terhuyung. Pukul terus sampai ia terhuyung, lalu serang tanpa ampun!',
-  'Kau bisa memakai tujuh elemen. Ganti dengan ikon di kanan atas. Dua elemen berbeda pada musuh memicu reaksi besar.',
-  'Ada tiga obor di utara desa. Nyalakan semuanya dengan elemen Api untuk membuka peti besar.',
-  'Hati-hati di jalan. Kalau kau tumbang, kau akan muncul lagi di titik teleport terakhir.',
-];
-
-const GOBLIN_HINT = 'Ingat: musuh yang terkena dua elemen berbeda akan memicu reaksi. Coba Air lalu Es untuk membekukan!';
-
 // ---------- Simpanan ----------
 
 function freshSave(): SaveData {
@@ -293,6 +316,7 @@ function freshSave(): SaveData {
     litTorches: [],
     bossDefeatedAt: null,
     dayTime: 0.3,
+    quests: {},
   };
 }
 
@@ -300,8 +324,18 @@ let saveState: SaveData = freshSave();
 const existingSave = loadSave();
 
 function applySave(save: SaveData): void {
-  saveState = { ...save, openedChests: [...save.openedChests], activeWaypoints: [...save.activeWaypoints], litTorches: [...save.litTorches] };
+  saveState = {
+    ...save,
+    openedChests: [...save.openedChests],
+    activeWaypoints: [...save.activeWaypoints],
+    litTorches: [...save.litTorches],
+    quests: save.quests ? { ...save.quests } : undefined,
+  };
   world.applySave(saveState);
+  resetKnownLitTorches();
+  quests.hydrate(save.quests);
+  quests.onWaypointActive(world.waypoints.filter((w) => w.active).length);
+  syncQuestsUI();
   camYaw = saveState.camYaw;
   camPitch = saveState.camPitch;
 
@@ -347,6 +381,7 @@ function doSave(): void {
   if (!enemies.boss.alive && !saveState.bossDefeatedAt) saveState.bossDefeatedAt = Date.now();
   if (enemies.boss.alive) saveState.bossDefeatedAt = null;
   saveState.dayTime = world.dayTime;
+  saveState.quests = quests.serialize();
   writeSave(saveState);
 }
 
@@ -392,6 +427,10 @@ function startGame(useSave: boolean): void {
   else {
     saveState = freshSave();
     world.applySave(saveState);
+    resetKnownLitTorches();
+    quests.hydrate(undefined);
+    quests.onWaypointActive(0);
+    syncQuestsUI();
     player.pos.set(SPAWN_POINT.x, terrainHeight(SPAWN_POINT.x, SPAWN_POINT.z), SPAWN_POINT.z);
     player.char.root.position.copy(player.pos);
     player.hp = CONFIG.maxHp;
@@ -477,12 +516,32 @@ function interact(): void {
     return;
   }
   if (mode !== 'play') return;
-  if (world.nearNpc(player.pos)) {
+  const npc = world.nearNpc(player.pos);
+  if (npc) {
     mode = 'dialog';
     touch.reset();
     releaseLock();
     ui.setPrompt(null);
-    ui.showDialog('Penduduk Desa', NPC_LINES);
+    const res = quests.interactNpc(npc.id);
+    const heading = npc.role ? `${npc.name} · ${npc.role}` : npc.name;
+    ui.showDialog(heading, res.lines);
+    if (res.reward) {
+      if (res.reward.rupie > 0) {
+        addRupie(res.reward.rupie, new THREE.Vector3(player.pos.x, player.pos.y + 1.8, player.pos.z));
+      }
+      if (res.reward.fullHeal) {
+        player.heal(CONFIG.maxHp);
+      }
+      if (res.reward.fullEnergy) {
+        player.addEnergy(100);
+      }
+    }
+    if (res.event === 'accepted' || res.event === 'completed') {
+      sfx.play('quest');
+      if (res.toast) ui.toast(res.toast);
+      syncQuestsUI();
+      doSave();
+    }
     return;
   }
   const w = world.nearWaypoint(player.pos, 3.9);
@@ -772,6 +831,8 @@ function handleWorldInteractions(dt: number): void {
     sfx.play('teleport');
     fx.ring(wp.pos, 0x7fe8ff, 3.4, 0.7);
     fx.pillar(wp.pos, 0x7fe8ff, 1.2, 5, 0.7);
+    const activeCount = world.waypoints.filter((w) => w.active).length;
+    handleQuestProgress(quests.onWaypointActive(activeCount));
   }
   const chest = world.openChestsNear(player.pos);
   if (chest) {
@@ -781,13 +842,22 @@ function handleWorldInteractions(dt: number): void {
     fx.ring(chest.pos, 0xffd86b, chest.big ? 3.2 : 2.2, 0.6);
     fx.burst(chest.pos.clone().add(new THREE.Vector3(0, 0.8, 0)), 0xffe08a, chest.big ? 30 : 16, 5, 0.8, 0.3, 3, 0.6);
     ui.toast(chest.big ? 'Peti besar terbuka! Kau menemukan harta langka.' : 'Peti terbuka!');
+    handleQuestProgress(quests.onChestOpen());
+  }
+
+  for (const t of world.torches) {
+    if (t.lit && !knownLitTorches.has(t.id)) {
+      knownLitTorches.add(t.id);
+      handleQuestProgress(quests.onTorchLit());
+    }
   }
 
   // Prompt interaksi.
   const nearW = world.nearWaypoint(player.pos, 3.9);
+  const nearNpc = world.nearNpc(player.pos);
   let prompt: string | null = null;
   if (nearW && nearW.active) prompt = 'Teleport';
-  else if (world.nearNpc(player.pos)) prompt = 'Bicara dengan penduduk';
+  else if (nearNpc) prompt = `Bicara dengan ${nearNpc.name}`;
   else {
     for (const c of world.chests) {
       if (c.locked && Math.hypot(c.pos.x - player.pos.x, c.pos.z - player.pos.z) < 4.5) {
@@ -919,7 +989,7 @@ function frame(now: number): void {
     const mood: MusicMood = inCombat ? 'combat' : world.dayFactor > 0.35 ? 'day' : 'night';
     music.setMood(mood);
   }
-  ui.updateBoss(mode !== 'start' && boss.alive && bd < 46, boss.hp / boss.maxHp);
+  ui.updateBoss(mode !== 'start' && boss.alive && bd < 46, boss.hp / boss.maxHp, boss.enraged);
 
   ui.drawMinimap({
     px: player.pos.x,
@@ -928,6 +998,7 @@ function frame(now: number): void {
     waypoints: world.waypoints,
     chests: world.chests,
     boss,
+    npcs: world.npcs,
   });
 
   renderer.render(scene, camera);
@@ -938,6 +1009,7 @@ function frame(now: number): void {
   player,
   enemies,
   world,
+  quests,
   fx,
   ui,
   music,
@@ -953,6 +1025,10 @@ function frame(now: number): void {
   },
 };
 
-// Mulai dari layar judul.
+// Sinkronisasi awal penanda misi & mulai dari layar judul.
+quests.hydrate(existingSave?.quests);
+quests.onWaypointActive(existingSave?.activeWaypoints?.length ?? 0);
+resetKnownLitTorches();
+syncQuestsUI();
 ui.showStart(!!existingSave);
 requestAnimationFrame(frame);

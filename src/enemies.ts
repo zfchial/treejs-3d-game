@@ -6,7 +6,7 @@ import type { World } from './world';
 import type { SFX } from './audio';
 import { pbrTex } from './textures';
 
-export type EnemyType = 'slime' | 'goblin' | 'boss';
+export type EnemyType = 'slime' | 'goblin' | 'wolf' | 'mage' | 'boss';
 export type DamageSource = 'attack' | 'skill' | 'burst' | 'reaction' | 'burn';
 
 export interface CombatHooks {
@@ -18,6 +18,8 @@ export interface CombatHooks {
   shake(amount: number): void;
   hitStop?: (sec: number) => void;
   onBossDefeated(): void;
+  onEnemyKilled?: (type: EnemyType, name: string) => void;
+  onBossPhase?: (title: string, subtitle: string, enraged: boolean) => void;
   addRupie(amount: number, pos?: THREE.Vector3): void;
   playerPos(): THREE.Vector3;
   onUltiStart?: (elemName: string, burstName: string, css: string) => void;
@@ -38,12 +40,21 @@ export interface Enemy {
   armL: THREE.Group | null;
   legL: THREE.Group | null;
   legR: THREE.Group | null;
+  tail?: THREE.Group | null;
+  legFL?: THREE.Group | null;
+  legFR?: THREE.Group | null;
+  legBL?: THREE.Group | null;
+  legBR?: THREE.Group | null;
+  staff?: THREE.Group | null;
+  orb?: THREE.Mesh | null;
+  elemColor?: number;
   emissiveMats?: THREE.MeshStandardMaterial[];
   pos: THREE.Vector3;
   home: THREE.Vector3;
   hp: number;
   maxHp: number;
   alive: boolean;
+  enraged: boolean;
   radius: number;
   respawnT: number;
   statusEl: ElementId | null;
@@ -69,6 +80,23 @@ export interface Enemy {
   landSquash: number;
   stepPhase: number;
   lastStepSign: number;
+  bossAwakened?: boolean;
+  bossSpikeDirX?: number;
+  bossSpikeDirZ?: number;
+  bossSpikeCount?: number;
+  bossSpikeNextT?: number;
+  bossSpikeOrigin?: THREE.Vector3;
+  bossSpinHitCd?: number;
+  bossSpinAuraT?: number;
+  bossSpinSfxT?: number;
+  bossEmberT?: number;
+  bossMoveIdx?: number;
+  wolfPounceX?: number;
+  wolfPounceZ?: number;
+  wolfHitDone?: boolean;
+  mageStrafeDir?: number;
+  mageStrafeT?: number;
+  mageChargeFxT?: number;
 }
 
 export interface Zone {
@@ -89,12 +117,16 @@ export interface Zone {
 }
 
 interface Projectile {
-  mesh: THREE.Mesh;
+  kind: 'rock' | 'mageOrb';
+  mesh: THREE.Object3D;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   dmg: number;
   life: number;
   spin: THREE.Vector3;
+  color: number;
+  homing?: number;
+  trailT?: number;
 }
 
 const SLIME_SPAWNS: [number, number][] = [
@@ -108,9 +140,13 @@ const SLIME_SPAWNS: [number, number][] = [
   [20, -10],
   [55, 85],
   [-45, 100],
+  [-8, -72],
+  [-58, 52],
+  [126, -15],
+  [-108, 92],
 ];
 
-const SLIME_COLORS = [0x6ec6f2, 0x7fd16a, 0xff8a5c, 0xc79bff];
+const SLIME_COLORS = [0x3fb6f5, 0x86d14a, 0xff6a3d, 0xb07cff, 0x5fe0c0, 0xf2c14e, 0xa8ecff];
 
 const GOBLIN_SPAWNS: [number, number][] = [
   [-70, 75],
@@ -119,7 +155,25 @@ const GOBLIN_SPAWNS: [number, number][] = [
   [110, -85],
   [-100, 20],
   [75, 95],
+  [-68, -62],
+  [32, -88],
+  [-128, -28],
 ];
+
+const WOLF_SPAWNS: [number, number][] = [
+  [-52, 12],
+  [44, 48],
+  [-98, -66],
+  [112, 36],
+];
+
+const MAGE_SPAWNS: [number, number][] = [
+  [-56, 42],
+  [16, -64],
+  [-14, 92],
+];
+
+const MAGE_COLORS = [0xb07cff, 0x5ce1ff, 0xff8a4a];
 
 // Reaksi: kunci = dua elemen diurutkan alfabetis.
 const REACTIONS: Record<string, { name: string; bonus: number }> = {
@@ -448,8 +502,13 @@ export class EnemyManager {
     const chest = taperBox(3.4, 2.5, 2.6, 2.3, 1.9, stone, 0, 1.3, 0);
     chest.receiveShadow = true;
     torso.add(chest);
-    // Pelat dada.
+    // Pelat dada + kristal dada berpendar.
     torso.add(taperBox(2.3, 1.6, 1.4, 0.5, 0.4, stoneLight, 0, 1.55, 0.95));
+    const chestCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.46, 0), crystalMat);
+    chestCrystal.position.set(0, 1.58, 1.2);
+    chestCrystal.scale.set(0.85, 1.35, 0.65);
+    chestCrystal.castShadow = true;
+    torso.add(chestCrystal);
     // Lumut di bahu kiri & punggung.
     const moss = new THREE.Mesh(new THREE.IcosahedronGeometry(0.55, 1), mossMat);
     moss.scale.set(1.5, 0.32, 1.2);
@@ -498,6 +557,245 @@ export class EnemyManager {
     return { group, visual, torso, armR: arms[1], armL: arms[0], legL, legR, emissiveMats: [eyeMat, crystalMat] };
   }
 
+  private makeWolf(): {
+    group: THREE.Group;
+    visual: THREE.Group;
+    torso: THREE.Group;
+    tail: THREE.Group;
+    legFL: THREE.Group;
+    legFR: THREE.Group;
+    legBL: THREE.Group;
+    legBR: THREE.Group;
+    emissiveMats: THREE.MeshStandardMaterial[];
+  } {
+    const group = new THREE.Group();
+    const visual = new THREE.Group();
+    group.add(visual);
+
+    const fur = pbr(0x252836, 0.82, 0.08);
+    const furDark = pbr(0x161822, 0.88, 0.06);
+    const belly = pbr(0x474c60, 0.78, 0.05);
+    const noseMat = pbr(0x101118, 0.35, 0.15);
+    const eyeMat = new THREE.MeshStandardMaterial({
+      color: 0xe68aff,
+      emissive: 0xc84bff,
+      emissiveIntensity: 1.9,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+    const runeMat = new THREE.MeshStandardMaterial({
+      color: 0xa66bff,
+      emissive: 0x7c3aed,
+      emissiveIntensity: 1.15,
+      roughness: 0.3,
+      metalness: 0.15,
+    });
+
+    // 4 kaki terartikulasi (bahu & pinggul di y = 0.62).
+    const makeQuadLeg = (x: number, z: number, front: boolean): THREE.Group => {
+      const leg = new THREE.Group();
+      leg.position.set(x, 0.62, z);
+      leg.add(taperBox(front ? 0.18 : 0.22, 0.13, 0.34, front ? 0.2 : 0.26, 0.14, fur, 0, -0.17, 0));
+      leg.add(cyl(0.068, 0.058, 0.3, 8, furDark, 0, -0.44, 0.02));
+      leg.add(taperBox(0.13, 0.15, 0.09, 0.17, 0.22, furDark, 0, -0.58, 0.06));
+      return leg;
+    };
+    const legFL = makeQuadLeg(-0.24, 0.44, true);
+    const legFR = makeQuadLeg(0.24, 0.44, true);
+    const legBL = makeQuadLeg(-0.22, -0.44, false);
+    const legBR = makeQuadLeg(0.22, -0.44, false);
+    visual.add(legFL, legFR, legBL, legBR);
+
+    // Tubuh serigala memanjang (pivot di y = 0.68).
+    const torso = new THREE.Group();
+    torso.position.set(0, 0.68, 0);
+    visual.add(torso);
+
+    // Dada depan berotot & pinggang ramping.
+    torso.add(taperBox(0.56, 0.46, 0.46, 0.72, 0.64, fur, 0, 0.06, 0.22));
+    torso.add(taperBox(0.46, 0.38, 0.38, 0.66, 0.56, fur, 0, 0.04, -0.32));
+    torso.add(taperBox(0.36, 0.32, 0.14, 0.96, 0.88, belly, 0, -0.14, -0.02));
+
+    // Surai bayangan di leher & punggung.
+    torso.add(taperBox(0.62, 0.52, 0.38, 0.44, 0.36, furDark, 0, 0.16, 0.42));
+    for (let i = 0; i < 3; i++) {
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.24, 5), i === 1 ? runeMat : furDark);
+      spike.position.set(0, 0.32 - i * 0.03, 0.3 - i * 0.28);
+      spike.rotation.x = -0.45;
+      spike.castShadow = true;
+      torso.add(spike);
+    }
+
+    // Kepala & moncong serigala.
+    const head = new THREE.Group();
+    head.position.set(0, 0.24, 0.62);
+    torso.add(head);
+    head.add(taperBox(0.36, 0.32, 0.3, 0.38, 0.34, fur, 0, 0.02, 0.06));
+    // Moncong memanjang.
+    head.add(taperBox(0.2, 0.16, 0.17, 0.36, 0.3, furDark, 0, -0.04, 0.32));
+    head.add(taperBox(0.14, 0.12, 0.07, 0.28, 0.24, belly, 0, -0.13, 0.28));
+    // Hidung.
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), noseMat);
+    nose.position.set(0, 0.01, 0.5);
+    head.add(nose);
+    // Mata menyala & telinga runcing.
+    for (const sx of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 8), eyeMat);
+      eye.scale.set(1.15, 0.72, 0.7);
+      eye.position.set(sx * 0.125, 0.06, 0.23);
+      head.add(eye);
+
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.28, 6), furDark);
+      ear.position.set(sx * 0.14, 0.25, -0.01);
+      ear.rotation.z = -sx * 0.18;
+      ear.rotation.x = 0.12;
+      ear.castShadow = true;
+      head.add(ear);
+    }
+
+    // Ekor terartikulasi berbulu lebat.
+    const tail = new THREE.Group();
+    tail.position.set(0, 0.12, -0.64);
+    const tailBase = taperBox(0.14, 0.18, 0.44, 0.14, 0.18, furDark, 0, 0, -0.2);
+    tailBase.rotation.x = Math.PI / 2 - 0.32;
+    tail.add(tailBase);
+    const tailTip = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.38, 6), runeMat);
+    tailTip.position.set(0, 0.12, -0.52);
+    tailTip.rotation.x = -Math.PI / 2 - 0.25;
+    tailTip.castShadow = true;
+    tail.add(tailTip);
+    torso.add(tail);
+
+    return { group, visual, torso, tail, legFL, legFR, legBL, legBR, emissiveMats: [eyeMat, runeMat] };
+  }
+
+  private makeMage(accentColor: number): {
+    group: THREE.Group;
+    visual: THREE.Group;
+    torso: THREE.Group;
+    armL: THREE.Group;
+    armR: THREE.Group;
+    staff: THREE.Group;
+    orb: THREE.Mesh;
+    emissiveMats: THREE.MeshStandardMaterial[];
+  } {
+    const group = new THREE.Group();
+    const visual = new THREE.Group();
+    group.add(visual);
+
+    const robe = pbr(0x23203d, 0.84, 0.08);
+    const robeDark = pbr(0x161428, 0.88, 0.06);
+    const trim = pbr(0xc8a45c, 0.42, 0.55);
+    const faceShadow = pbr(0x0d0b18, 0.9, 0.05);
+    const wood = pbrT(0x5b4230, 'bark', 1, 1, 0.84, 0.05, 0.8);
+    const eyeMat = new THREE.MeshStandardMaterial({
+      color: accentColor,
+      emissive: accentColor,
+      emissiveIntensity: 2.1,
+      roughness: 0.2,
+      metalness: 0.1,
+    });
+    const orbMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: accentColor,
+      emissiveIntensity: 1.7,
+      roughness: 0.14,
+      metalness: 0.2,
+    });
+
+    // Tubuh melayang (pivot di y = 0.7).
+    const torso = new THREE.Group();
+    torso.position.set(0, 0.7, 0);
+    visual.add(torso);
+
+    // Jubah meruncing bawah melayang + trim emas.
+    const skirt = new THREE.Mesh(new THREE.ConeGeometry(0.56, 1.05, 10, 1, true), robe);
+    skirt.position.y = -0.1;
+    skirt.castShadow = true;
+    torso.add(skirt);
+    const hem = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.035, 6, 20).rotateX(Math.PI / 2), trim);
+    hem.position.y = -0.61;
+    torso.add(hem);
+
+    // Dada & mantel bahu.
+    torso.add(taperBox(0.52, 0.44, 0.58, 0.4, 0.36, robeDark, 0, 0.42, 0));
+    torso.add(taperBox(0.66, 0.54, 0.2, 0.48, 0.4, trim, 0, 0.66, 0));
+
+    // Kepala dalam bayangan tudung + 2 mata bercahaya.
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), faceShadow);
+    head.position.set(0, 0.94, 0);
+    torso.add(head);
+    for (const sx of [-1, 1]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), eyeMat);
+      eye.scale.set(1.2, 0.75, 0.7);
+      eye.position.set(sx * 0.09, 0.95, 0.21);
+      torso.add(eye);
+    }
+
+    // Topi penyihir runcing berpinggiran lebar + pita rune bercahaya.
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.6, 0.06, 14), robeDark);
+    brim.position.set(0, 1.12, 0);
+    brim.rotation.x = -0.1;
+    brim.castShadow = true;
+    torso.add(brim);
+
+    const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.27, 0.09, 12), eyeMat);
+    hatBand.position.set(0, 1.18, 0);
+    torso.add(hatBand);
+
+    const hatCone = new THREE.Mesh(new THREE.ConeGeometry(0.27, 0.72, 10), robe);
+    hatCone.position.set(0, 1.54, -0.06);
+    hatCone.rotation.x = -0.22;
+    hatCone.castShadow = true;
+    torso.add(hatCone);
+
+    // Lengan jubah terartikulasi.
+    const makeSleeve = (sx: number): THREE.Group => {
+      const arm = new THREE.Group();
+      arm.position.set(sx * 0.36, 0.62, 0);
+      arm.add(taperBox(0.14, 0.22, 0.52, 0.14, 0.22, robe, 0, -0.24, 0));
+      arm.add(ico(0.075, faceShadow, 0, -0.52, 0));
+      return arm;
+    };
+    const armL = makeSleeve(-1);
+    const armR = makeSleeve(1);
+    torso.add(armL, armR);
+
+    // Tongkat kristal mengorbit di sisi kanan.
+    const staff = new THREE.Group();
+    staff.position.set(0.68, 0.52, 0.18);
+    staff.add(cyl(0.04, 0.032, 1.55, 8, wood, 0, 0, 0));
+    const cradle = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.028, 6, 16), trim);
+    cradle.position.y = 0.88;
+    staff.add(cradle);
+    const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.15, 0), orbMat);
+    orb.position.y = 0.92;
+    staff.add(orb);
+    torso.add(staff);
+
+    return { group, visual, torso, armL, armR, staff, orb, emissiveMats: [eyeMat, orbMat] };
+  }
+
+  private setBossEnragedVisual(e: Enemy, enraged: boolean): void {
+    e.enraged = enraged;
+    if (!e.emissiveMats || e.emissiveMats.length < 2) return;
+    if (enraged) {
+      e.emissiveMats[0].color.setHex(0xff8068);
+      e.emissiveMats[0].emissive.setHex(0xff3b2f);
+      e.emissiveMats[1].color.setHex(0xff6b4a);
+      e.emissiveMats[1].emissive.setHex(0xff3b2f);
+    } else {
+      e.emissiveMats[0].color.setHex(0xffd07a);
+      e.emissiveMats[0].emissive.setHex(0xff8c1a);
+      e.emissiveMats[1].color.setHex(0xffb854);
+      e.emissiveMats[1].emissive.setHex(0xe06010);
+    }
+  }
+
+  private enemyConfig(type: EnemyType): { hp: number; respawn: number } {
+    return CONFIG.enemies[type];
+  }
+
   private addEnemy(
     type: EnemyType,
     name: string,
@@ -511,14 +809,23 @@ export class EnemyManager {
       armL?: THREE.Group | null;
       legL?: THREE.Group | null;
       legR?: THREE.Group | null;
+      tail?: THREE.Group | null;
+      legFL?: THREE.Group | null;
+      legFR?: THREE.Group | null;
+      legBL?: THREE.Group | null;
+      legBR?: THREE.Group | null;
+      staff?: THREE.Group | null;
+      orb?: THREE.Mesh | null;
       emissiveMats?: THREE.MeshStandardMaterial[];
     },
+    elemColor?: number,
   ): Enemy {
-    const { group, visual, torso, armR, armL, legL, legR, emissiveMats } = make();
+    const { group, visual, torso, armR, armL, legL, legR, tail, legFL, legFR, legBL, legBR, staff, orb, emissiveMats } = make();
     const y = terrainHeight(x, z);
     group.position.set(x, y, z);
     this.scene.add(group);
-    const cfg = type === 'slime' ? CONFIG.slime : type === 'goblin' ? CONFIG.goblin : CONFIG.boss;
+    const cfg = this.enemyConfig(type);
+    const radius = type === 'slime' ? 0.65 : type === 'goblin' ? 0.55 : type === 'wolf' ? 0.72 : type === 'mage' ? 0.6 : 2.3;
     const e: Enemy = {
       id: this.nextId++,
       type,
@@ -530,13 +837,22 @@ export class EnemyManager {
       armL: armL ?? null,
       legL: legL ?? null,
       legR: legR ?? null,
+      tail: tail ?? null,
+      legFL: legFL ?? null,
+      legFR: legFR ?? null,
+      legBL: legBL ?? null,
+      legBR: legBR ?? null,
+      staff: staff ?? null,
+      orb: orb ?? null,
+      elemColor,
       emissiveMats,
       pos: new THREE.Vector3(x, y, z),
       home: new THREE.Vector3(x, y, z),
       hp: cfg.hp,
       maxHp: cfg.hp,
       alive: true,
-      radius: type === 'slime' ? 0.65 : type === 'goblin' ? 0.55 : 2.3,
+      enraged: false,
+      radius,
       respawnT: 0,
       statusEl: null,
       statusT: 0,
@@ -561,6 +877,10 @@ export class EnemyManager {
       landSquash: 0,
       stepPhase: 0,
       lastStepSign: 0,
+      bossAwakened: false,
+      bossMoveIdx: 0,
+      mageStrafeDir: Math.random() < 0.5 ? 1 : -1,
+      mageStrafeT: 2.5 + Math.random() * 2,
     };
     this.list.push(e);
     return e;
@@ -570,10 +890,18 @@ export class EnemyManager {
     for (let i = 0; i < SLIME_SPAWNS.length; i++) {
       const [x, z] = SLIME_SPAWNS[i];
       const color = SLIME_COLORS[i % SLIME_COLORS.length];
-      this.addEnemy('slime', 'Slime', x, z, () => this.makeSlime(color));
+      this.addEnemy('slime', 'Slime', x, z, () => this.makeSlime(color), color);
     }
     for (const [x, z] of GOBLIN_SPAWNS) {
       this.addEnemy('goblin', 'Goblin', x, z, () => this.makeGoblin());
+    }
+    for (const [x, z] of WOLF_SPAWNS) {
+      this.addEnemy('wolf', 'Serigala Bayangan', x, z, () => this.makeWolf());
+    }
+    for (let i = 0; i < MAGE_SPAWNS.length; i++) {
+      const [x, z] = MAGE_SPAWNS[i];
+      const color = MAGE_COLORS[i % MAGE_COLORS.length];
+      this.addEnemy('mage', 'Penyihir Roh', x, z, () => this.makeMage(color), color);
     }
     this.boss = this.addEnemy('boss', 'Golem Batu', PLACES.ruins.x, PLACES.ruins.z, () => this.makeGolem());
   }
@@ -581,6 +909,8 @@ export class EnemyManager {
   /** Dipakai saat memuat simpanan: bos yang sudah kalah punya sisa waktu. */
   setBossRespawn(seconds: number): void {
     const b = this.boss;
+    this.setBossEnragedVisual(b, false);
+    b.bossAwakened = false;
     if (seconds <= 0) {
       b.alive = true;
       b.hp = b.maxHp;
@@ -667,6 +997,8 @@ export class EnemyManager {
     e.hitFlashT = 0.14;
     e.aggro = true;
     if (e.type === 'goblin') e.state = e.state === 'windup' ? e.state : 'chase';
+    else if (e.type === 'wolf' && e.state === 'idle') e.state = 'chase';
+    else if (e.type === 'mage' && e.state === 'idle') e.state = 'kite';
 
     const css = element ? ELEMENT_BY_ID[element].css : '#ffffff';
     const top = new THREE.Vector3(e.pos.x, e.pos.y + (e.type === 'boss' ? 6.4 : 1.9), e.pos.z);
@@ -697,12 +1029,18 @@ export class EnemyManager {
       }
     }
 
-    // Bos terhuyung setelah cukup banyak kerusakan.
-    if (e.type === 'boss' && e.staggerT <= 0) {
+    // Bos terhuyung setelah cukup banyak kerusakan (tidak memutus auman fase).
+    if (e.type === 'boss' && e.staggerT <= 0 && e.state !== 'introRoar' && e.state !== 'enrageRoar') {
       e.staggerMeter += dmg;
-      if (e.staggerMeter >= CONFIG.boss.staggerAt) {
+      if (e.staggerMeter >= CONFIG.enemies.boss.staggerAt) {
         e.staggerMeter = 0;
-        e.staggerT = CONFIG.boss.staggerDur;
+        e.staggerT = CONFIG.enemies.boss.staggerDur;
+        if (e.torso) {
+          let ry = e.torso.rotation.y % (Math.PI * 2);
+          if (ry > Math.PI) ry -= Math.PI * 2;
+          if (ry < -Math.PI) ry += Math.PI * 2;
+          e.torso.rotation.y = ry;
+        }
         e.state = 'stagger';
         this.hooks.toast('Golem terhuyung! Serang sekarang!');
         this.audio.play('boss');
@@ -752,6 +1090,7 @@ export class EnemyManager {
   }
 
   private kill(e: Enemy): void {
+    const wasEnraged = e.enraged;
     e.alive = false;
     e.hp = 0;
     e.statusEl = null;
@@ -764,21 +1103,43 @@ export class EnemyManager {
     e.staggerMeter = 0;
     e.aggro = false;
     e.group.visible = false;
-    const cfg = e.type === 'slime' ? CONFIG.slime : e.type === 'goblin' ? CONFIG.goblin : CONFIG.boss;
+    const cfg = this.enemyConfig(e.type);
     e.respawnT = cfg.respawn;
     const p = new THREE.Vector3(e.pos.x, e.pos.y + 1.0, e.pos.z);
     // Rupie dari mengalahkan monster.
-    const reward = e.type === 'slime' ? 6 : e.type === 'goblin' ? 14 : 180;
+    const reward =
+      e.type === 'slime' ? 6 : e.type === 'goblin' ? 14 : e.type === 'wolf' ? 22 : e.type === 'mage' ? 28 : 180;
     this.hooks.addRupie(reward, new THREE.Vector3(e.pos.x, e.pos.y + (e.type === 'boss' ? 6.6 : 2.3), e.pos.z));
+    this.hooks.onEnemyKilled?.(e.type, e.name);
     if (e.type === 'boss') {
-      this.fx.burst(p, 0xffb04a, 46, 12, 1.2, 0.5);
-      this.fx.ring(e.pos, 0xffc46b, 10, 0.9);
+      const deathCol = wasEnraged ? 0xff4530 : 0xffc46b;
+      this.fx.bossRoarWave(new THREE.Vector3(e.pos.x, e.pos.y + 2.2, e.pos.z), deathCol);
+      this.fx.ring(e.pos, 0xffd27a, 13.5, 1.05, 0.3, 0.08);
+      this.fx.ring(e.pos, 0xff6a3d, 9.5, 0.8, 0.24, 0.12);
+      this.fx.flash(new THREE.Vector3(e.pos.x, e.pos.y + 2.6, e.pos.z), 0xffe0a0, 5.5, 0.55);
+      this.fx.burst(new THREE.Vector3(e.pos.x, e.pos.y + 2.2, e.pos.z), deathCol, 52, 13, 1.25, 0.52, 8, 0.55);
+      this.fx.burst(new THREE.Vector3(e.pos.x, e.pos.y + 1.6, e.pos.z), 0xb8aa96, 36, 10, 1.15, 0.48, 14, 0.65);
+      this.hooks.hitStop?.(0.12);
       this.hooks.toast('Golem Batu kalah! Ia akan muncul lagi dalam 5 menit.');
+      this.audio.play('roar');
       this.audio.play('burst');
-      this.hooks.shake(0.8);
+      this.hooks.shake(1.1);
+      this.setBossEnragedVisual(e, false);
+      e.bossAwakened = false;
       this.hooks.onBossDefeated();
     } else {
-      this.fx.burst(p, e.type === 'slime' ? 0x8fd8f5 : 0xc9e08a, 18, 6, 0.6, 0.3);
+      const burstCol =
+        e.type === 'slime'
+          ? (e.elemColor ?? 0x8fd8f5)
+          : e.type === 'goblin'
+            ? 0xc9e08a
+            : e.type === 'wolf'
+              ? 0xa855f7
+              : (e.elemColor ?? 0xb07cff);
+      this.fx.burst(p, burstCol, 20, 6.2, 0.6, 0.32);
+      if (e.type === 'wolf' || e.type === 'mage') {
+        this.fx.ring(e.pos, burstCol, 2.4, 0.4);
+      }
       this.audio.play('kill');
     }
   }
@@ -793,6 +1154,8 @@ export class EnemyManager {
     e.timer = 0.8 + Math.random();
     e.cd = 0.6;
     e.vy = 0;
+    e.vx = 0;
+    e.vz = 0;
     e.aggro = false;
     e.freezeT = 0;
     e.rootT = 0;
@@ -803,6 +1166,7 @@ export class EnemyManager {
     e.landSquash = 0;
     e.stepPhase = 0;
     e.lastStepSign = 0;
+    e.wolfHitDone = false;
     e.visual.rotation.set(0, 0, 0);
     e.visual.position.set(0, 0, 0);
     e.visual.scale.set(1, 1, 1);
@@ -811,7 +1175,15 @@ export class EnemyManager {
     e.legR?.rotation.set(0, 0, 0);
     e.armL?.rotation.set(0, 0, 0);
     e.armR?.rotation.set(0, 0, 0);
+    e.legFL?.rotation.set(0, 0, 0);
+    e.legFR?.rotation.set(0, 0, 0);
+    e.legBL?.rotation.set(0, 0, 0);
+    e.legBR?.rotation.set(0, 0, 0);
+    e.tail?.rotation.set(0, 0, 0);
     if (e.type === 'boss') {
+      this.setBossEnragedVisual(e, false);
+      e.bossAwakened = false;
+      e.bossMoveIdx = 0;
       this.hooks.toast('Golem Batu muncul lagi di reruntuhan!');
     }
   }
@@ -857,31 +1229,65 @@ export class EnemyManager {
       if (z.t >= z.dur) this.zones.splice(i, 1);
     }
 
-    // Proyektil bos.
+    // Proyektil bos & penyihir roh.
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.life -= dt;
+      if (p.kind === 'mageOrb' && p.homing && p.life > 0.6) {
+        const speed = p.vel.length() || 11.5;
+        const desired = new THREE.Vector3(
+          playerPos.x - p.pos.x,
+          playerPos.y + 1.05 - p.pos.y,
+          playerPos.z - p.pos.z,
+        );
+        if (desired.lengthSq() > 0.04) {
+          desired.normalize().multiplyScalar(speed);
+          p.vel.lerp(desired, Math.min(1, dt * p.homing));
+          p.vel.normalize().multiplyScalar(speed);
+        }
+      }
       p.pos.addScaledVector(p.vel, dt);
       p.mesh.position.copy(p.pos);
       p.mesh.rotation.x += p.spin.x * dt;
       p.mesh.rotation.y += p.spin.y * dt;
+
+      if (p.kind === 'mageOrb') {
+        p.trailT = (p.trailT ?? 0) - dt;
+        if (p.trailT <= 0) {
+          this.fx.mageOrbTrail(p.pos, p.color);
+          p.trailT = 0.07;
+        }
+      }
+
       const dx = p.pos.x - playerPos.x;
       const dz = p.pos.z - playerPos.z;
       const dy = p.pos.y - (playerPos.y + 1.0);
+      const hitR = p.kind === 'mageOrb' ? 1.3 : 1.5;
       let done = false;
-      if (Math.hypot(dx, dz) < 1.5 && Math.abs(dy) < 1.8) {
+      if (Math.hypot(dx, dz) < hitR && Math.abs(dy) < 1.8) {
         this.hooks.damagePlayer(p.dmg, p.pos.x, p.pos.z);
         done = true;
-      } else if (terrainHeight(p.pos.x, p.pos.z) > p.pos.y - 0.4 || p.life <= 0) {
+      } else if (terrainHeight(p.pos.x, p.pos.z) > p.pos.y - 0.35 || p.life <= 0) {
         done = true;
       }
       if (done) {
-        this.fx.burst(p.pos, 0xc9b08a, 16, 6, 0.55, 0.32);
-        this.fx.ring(new THREE.Vector3(p.pos.x, Math.max(terrainHeight(p.pos.x, p.pos.z), 0), p.pos.z), 0xd9c09a, 2.6, 0.4);
-        if (p.life > 0) this.audio.play('land');
+        if (p.kind === 'mageOrb') {
+          this.fx.burst(p.pos, p.color, 14, 5.5, 0.45, 0.28);
+          this.fx.flash(p.pos, p.color, 1.4, 0.24);
+          if (p.life > 0) this.audio.play('hit');
+        } else {
+          this.fx.burst(p.pos, 0xc9b08a, 16, 6, 0.55, 0.32);
+          this.fx.ring(new THREE.Vector3(p.pos.x, Math.max(terrainHeight(p.pos.x, p.pos.z), 0), p.pos.z), 0xd9c09a, 2.6, 0.4);
+          if (p.life > 0) this.audio.play('land');
+        }
         this.scene.remove(p.mesh);
-        (p.mesh.geometry as THREE.BufferGeometry).dispose();
-        (p.mesh.material as THREE.Material).dispose();
+        p.mesh.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.geometry) m.geometry.dispose();
+          const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+          if (Array.isArray(mat)) mat.forEach((mm) => mm.dispose());
+          else if (mat) mat.dispose();
+        });
         this.projectiles.splice(i, 1);
       }
     }
@@ -895,6 +1301,8 @@ export class EnemyManager {
       this.updateTimers(e, dt);
       if (e.type === 'slime') this.updateSlime(e, dt, time, playerPos);
       else if (e.type === 'goblin') this.updateGoblin(e, dt, time, playerPos);
+      else if (e.type === 'wolf') this.updateWolf(e, dt, time, playerPos);
+      else if (e.type === 'mage') this.updateMage(e, dt, time, playerPos);
       else this.updateBoss(e, dt, time, playerPos);
     }
   }
@@ -1160,6 +1568,336 @@ export class EnemyManager {
     e.visual.position.y = lerp(e.visual.position.y, bobY, rate);
   }
 
+  private updateWolf(e: Enemy, dt: number, time: number, playerPos: THREE.Vector3): void {
+    const dx = playerPos.x - e.pos.x;
+    const dz = playerPos.z - e.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const homeDist = Math.hypot(e.home.x - e.pos.x, e.home.z - e.pos.z);
+    if (!e.aggro && dist < 24) e.aggro = true;
+    if (e.aggro && (dist > 38 || homeDist > 46)) {
+      e.aggro = false;
+      e.state = 'idle';
+    }
+
+    const frozen = e.freezeT > 0 || e.rootT > 0;
+    const slow = e.slowT > 0 ? 0.45 : 1;
+    let moving = false;
+    let moveSpeed = 1;
+
+    let legFLX = 0;
+    let legFRX = 0;
+    let legBLX = 0;
+    let legBRX = 0;
+    let torsoX = 0;
+    let torsoZ = 0;
+    let visY = 0;
+    let tailY = Math.sin(time * 5.2 + e.phase) * 0.25;
+    let tailX = 0.08;
+
+    if (e.emissiveMats && e.emissiveMats[0]) {
+      const flare = e.state === 'crouch' || e.state === 'pounce';
+      e.emissiveMats[0].emissiveIntensity = flare ? 3.2 : 1.7 + Math.sin(time * 3.4 + e.phase) * 0.35;
+    }
+
+    if (frozen) {
+      tailY = 0;
+    } else if (e.state === 'crouch') {
+      e.timer -= dt * slow;
+      this.facingTo(e, playerPos.x, playerPos.z, dt, 12);
+      const d = Math.hypot(dx, dz) || 1;
+      e.wolfPounceX = dx / d;
+      e.wolfPounceZ = dz / d;
+      // Merunduk tegang sebagai telegraph sebelum menerkam.
+      visY = -0.22;
+      torsoX = 0.16;
+      legFLX = -0.42;
+      legFRX = -0.42;
+      legBLX = 0.52;
+      legBRX = 0.52;
+      tailX = -0.24;
+      tailY = Math.sin(time * 24) * 0.16;
+      if (e.timer <= 0) {
+        e.state = 'pounce';
+        e.timer = 0.36;
+        e.wolfHitDone = false;
+        this.audio.play('swing');
+        this.fx.burst(new THREE.Vector3(e.pos.x, e.pos.y + 0.55, e.pos.z), 0xa855f7, 10, 4.5, 0.36, 0.22);
+      }
+    } else if (e.state === 'pounce') {
+      e.timer -= dt * slow;
+      const p = 1 - Math.max(0, e.timer) / 0.36;
+      const px = e.wolfPounceX ?? Math.sin(e.facing);
+      const pz = e.wolfPounceZ ?? Math.cos(e.facing);
+      this.moveEnemy(e, px, pz, 15.2 * slow, dt);
+      visY = Math.sin(p * Math.PI) * 0.72;
+      torsoX = -0.26 + p * 0.44;
+      legFLX = -0.85;
+      legFRX = -0.78;
+      legBLX = 0.88;
+      legBRX = 0.82;
+      tailX = -0.35;
+      tailY = 0;
+
+      if (!e.wolfHitDone && dist < 1.9 && Math.abs(e.pos.y - playerPos.y) < 2.2) {
+        this.hooks.damagePlayer(CONFIG.enemies.wolf.dmg, e.pos.x, e.pos.z);
+        this.fx.ring(new THREE.Vector3(playerPos.x, playerPos.y, playerPos.z), 0xc084fc, 1.8, 0.26);
+        e.wolfHitDone = true;
+      }
+      if (e.timer <= 0) {
+        e.state = 'recover';
+        e.timer = 0.52;
+        e.cd = 1.65;
+      }
+    } else if (e.state === 'recover') {
+      e.timer -= dt * slow;
+      const rec = Math.max(0, e.timer) / 0.52;
+      visY = -0.1 * rec;
+      torsoX = 0.14 * rec;
+      if (e.timer <= 0) e.state = 'chase';
+    } else if (e.aggro) {
+      this.facingTo(e, playerPos.x, playerPos.z, dt, 10);
+      if (e.cd <= 0 && dist < 7.4 && Math.abs(e.pos.y - playerPos.y) < 3.0) {
+        e.state = 'crouch';
+        e.timer = dist < 2.6 ? 0.34 : 0.48;
+        this.fx.ring(e.pos, 0xa855f7, 1.6, 0.42, 0.24, 0.2);
+      } else if (dist > 2.2) {
+        this.moveEnemy(e, dx, dz, 5.6 * slow, dt);
+        moving = true;
+        moveSpeed = 1.15;
+      }
+    } else if (homeDist > 1.8) {
+      this.moveEnemy(e, e.home.x - e.pos.x, e.home.z - e.pos.z, 2.8, dt);
+      this.facingTo(e, e.home.x, e.home.z, dt, 6);
+      moving = true;
+      moveSpeed = 0.65;
+    }
+
+    // Lari kuadruped lincah (kaki depan & belakang berayun berlawanan).
+    if (moving && !frozen) {
+      e.stepPhase += dt * (14.5 * moveSpeed) * slow;
+      const s = Math.sin(e.stepPhase);
+      const c = Math.sin(e.stepPhase + 0.45);
+      legFLX = s * 0.82;
+      legFRX = c * 0.82;
+      legBLX = -s * 0.85;
+      legBRX = -c * 0.85;
+      torsoX = Math.cos(e.stepPhase) * 0.12;
+      visY = Math.abs(s) * 0.16;
+      tailY = Math.sin(e.stepPhase * 0.5) * 0.38;
+      tailX = -0.18;
+    }
+
+    if (e.hitFlashT > 0 && !frozen) {
+      const flinch = e.hitFlashT / 0.14;
+      torsoX -= flinch * 0.32;
+      torsoZ += Math.sin(e.id * 2.7 + time * 34) * 0.2 * flinch;
+    }
+
+    const rate = dt * 18;
+    if (e.legFL) e.legFL.rotation.x = lerp(e.legFL.rotation.x, legFLX, rate);
+    if (e.legFR) e.legFR.rotation.x = lerp(e.legFR.rotation.x, legFRX, rate);
+    if (e.legBL) e.legBL.rotation.x = lerp(e.legBL.rotation.x, legBLX, rate);
+    if (e.legBR) e.legBR.rotation.x = lerp(e.legBR.rotation.x, legBRX, rate);
+    if (e.torso) {
+      e.torso.rotation.x = lerp(e.torso.rotation.x, torsoX, rate);
+      e.torso.rotation.z = lerp(e.torso.rotation.z, torsoZ, rate);
+    }
+    if (e.tail) {
+      e.tail.rotation.y = lerp(e.tail.rotation.y, tailY, rate);
+      e.tail.rotation.x = lerp(e.tail.rotation.x, tailX, rate);
+    }
+    e.visual.position.y = lerp(e.visual.position.y, visY, rate);
+  }
+
+  private spawnMageOrb(e: Enemy, target: THREE.Vector3): void {
+    const color = e.elemColor ?? 0xb07cff;
+    const orbGroup = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.26, 1),
+      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    );
+    const halo = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.42, 1),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    orbGroup.add(core, halo);
+
+    const from = new THREE.Vector3(
+      e.pos.x + Math.sin(e.facing) * 0.95,
+      e.pos.y + 1.85,
+      e.pos.z + Math.cos(e.facing) * 0.95,
+    );
+    const dir = new THREE.Vector3(
+      target.x - from.x,
+      target.y + 1.0 - from.y,
+      target.z - from.z,
+    );
+    if (dir.lengthSq() < 0.01) dir.set(Math.sin(e.facing), 0, Math.cos(e.facing));
+    dir.normalize();
+    const speed = 11.8;
+
+    orbGroup.position.copy(from);
+    this.scene.add(orbGroup);
+    this.projectiles.push({
+      kind: 'mageOrb',
+      mesh: orbGroup,
+      pos: from.clone(),
+      vel: dir.multiplyScalar(speed),
+      dmg: CONFIG.enemies.mage.dmg,
+      life: 3.6,
+      spin: new THREE.Vector3(4.5, 6.2, 0),
+      color,
+      homing: 2.3,
+      trailT: 0,
+    });
+  }
+
+  private updateMage(e: Enemy, dt: number, time: number, playerPos: THREE.Vector3): void {
+    const dx = playerPos.x - e.pos.x;
+    const dz = playerPos.z - e.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const homeDist = Math.hypot(e.home.x - e.pos.x, e.home.z - e.pos.z);
+    if (!e.aggro && dist < 25) e.aggro = true;
+    if (e.aggro && (dist > 40 || homeDist > 46)) {
+      e.aggro = false;
+      e.state = 'idle';
+    }
+
+    const frozen = e.freezeT > 0 || e.rootT > 0;
+    const slow = e.slowT > 0 ? 0.45 : 1;
+    const color = e.elemColor ?? 0xb07cff;
+
+    let armLX = -0.25;
+    let armRX = -0.35;
+    let torsoX = 0;
+    let torsoZ = 0;
+    let orbScale = 1.0;
+
+    if (e.mageStrafeT !== undefined) {
+      e.mageStrafeT -= dt;
+      if (e.mageStrafeT <= 0) {
+        e.mageStrafeDir = -(e.mageStrafeDir ?? 1);
+        e.mageStrafeT = 2.2 + Math.random() * 2.4;
+      }
+    }
+
+    if (!frozen) {
+      if (e.state === 'charge') {
+        e.timer -= dt * slow;
+        this.facingTo(e, playerPos.x, playerPos.z, dt, 10);
+        const k = Math.min(1, 1 - Math.max(0, e.timer) / 0.85);
+        armLX = -0.5 - 1.35 * k;
+        armRX = -0.6 - 1.55 * k;
+        torsoX = -0.14 * k;
+        orbScale = 1.0 + k * 0.95;
+        if (e.emissiveMats && e.emissiveMats[1]) {
+          e.emissiveMats[1].emissiveIntensity = 1.8 + k * 2.2;
+        }
+        e.mageChargeFxT = (e.mageChargeFxT ?? 0) - dt;
+        if (e.mageChargeFxT <= 0) {
+          const tipPos = new THREE.Vector3(
+            e.pos.x + Math.sin(e.facing) * 0.65 + Math.cos(e.facing) * 0.45,
+            e.pos.y + 1.95,
+            e.pos.z + Math.cos(e.facing) * 0.65 - Math.sin(e.facing) * 0.45,
+          );
+          this.fx.mageOrbTrail(tipPos, color);
+          e.mageChargeFxT = 0.16;
+        }
+        if (e.timer <= 0) {
+          this.spawnMageOrb(e, playerPos.clone());
+          this.fx.flash(
+            new THREE.Vector3(e.pos.x + Math.sin(e.facing) * 0.9, e.pos.y + 1.85, e.pos.z + Math.cos(e.facing) * 0.9),
+            color,
+            1.1,
+            0.22,
+          );
+          this.audio.play('skill');
+          e.state = 'recover';
+          e.timer = 0.45;
+          e.cd = 2.55;
+        }
+      } else if (e.state === 'recover') {
+        e.timer -= dt * slow;
+        const rec = Math.max(0, e.timer) / 0.45;
+        armLX = -0.4 - 0.6 * rec;
+        armRX = -0.4 - 0.7 * rec;
+        torsoX = 0.14 * rec;
+        if (e.emissiveMats && e.emissiveMats[1]) e.emissiveMats[1].emissiveIntensity = 1.6;
+        if (e.timer <= 0) e.state = 'kite';
+      } else if (e.aggro) {
+        this.facingTo(e, playerPos.x, playerPos.z, dt, 8);
+        if (e.emissiveMats && e.emissiveMats[1]) {
+          e.emissiveMats[1].emissiveIntensity = 1.65 + Math.sin(time * 3.8 + e.phase) * 0.35;
+        }
+        if (e.cd <= 0 && dist < 21 && Math.abs(e.pos.y - playerPos.y) < 7) {
+          e.state = 'charge';
+          e.timer = 0.85;
+          e.mageChargeFxT = 0;
+        } else {
+          // Jaga jarak menengah: mundur jika terlalu dekat, mendekat jika jauh, strafe menyamping.
+          const d = Math.max(0.01, dist);
+          const nx = dx / d;
+          const nz = dz / d;
+          const strafe = e.mageStrafeDir ?? 1;
+          let mx = -nz * strafe * 0.78;
+          let mz = nx * strafe * 0.78;
+          let spd = 2.8;
+          if (dist < 7.8) {
+            mx -= nx * 1.15;
+            mz -= nz * 1.15;
+            spd = 3.9;
+            torsoX = -0.14;
+          } else if (dist > 15.5) {
+            mx += nx * 1.0;
+            mz += nz * 1.0;
+            spd = 3.4;
+            torsoX = 0.14;
+          }
+          this.moveEnemy(e, mx, mz, spd * slow, dt);
+          torsoZ = -strafe * 0.12;
+        }
+      } else if (homeDist > 1.8) {
+        this.moveEnemy(e, e.home.x - e.pos.x, e.home.z - e.pos.z, 2.4, dt);
+        this.facingTo(e, e.home.x, e.home.z, dt, 5);
+      }
+    }
+
+    if (e.hitFlashT > 0 && !frozen) {
+      const flinch = e.hitFlashT / 0.14;
+      torsoX -= flinch * 0.35;
+      torsoZ += Math.sin(e.id * 4.1 + time * 30) * 0.22 * flinch;
+    }
+
+    // Melayang lembut + tongkat kristal mengorbit.
+    const hoverY = frozen ? 0.2 : 0.34 + Math.sin(time * 2.8 + e.phase) * 0.14;
+    const rate = dt * 12;
+    e.visual.position.y = lerp(e.visual.position.y, hoverY, rate);
+    if (e.armL) e.armL.rotation.x = lerp(e.armL.rotation.x, armLX, rate);
+    if (e.armR) e.armR.rotation.x = lerp(e.armR.rotation.x, armRX, rate);
+    if (e.torso) {
+      e.torso.rotation.x = lerp(e.torso.rotation.x, torsoX, rate);
+      e.torso.rotation.z = lerp(e.torso.rotation.z, torsoZ, rate);
+    }
+    if (e.staff) {
+      const orbitA = time * 2.1 + e.phase;
+      e.staff.position.x = 0.64 + Math.cos(orbitA) * 0.12;
+      e.staff.position.y = 0.54 + Math.sin(time * 3.4 + e.phase) * 0.1;
+      e.staff.position.z = 0.18 + Math.sin(orbitA) * 0.14;
+      e.staff.rotation.z = Math.sin(orbitA) * 0.12;
+    }
+    if (e.orb) {
+      e.orb.rotation.y += dt * (e.state === 'charge' ? 8.5 : 2.8);
+      e.orb.rotation.x += dt * 1.9;
+      e.orb.scale.setScalar(lerp(e.orb.scale.x, orbScale, rate));
+    }
+  }
+
   private spawnRock(e: Enemy, target: THREE.Vector3): void {
     const mat = pbrT(0x9a8f80, 'stone', 1, 1, 0.88, 0.05, 0.95);
     const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.75, 1), mat);
@@ -1173,12 +1911,14 @@ export class EnemyManager {
     mesh.position.copy(from);
     this.scene.add(mesh);
     this.projectiles.push({
+      kind: 'rock',
       mesh,
       pos: from.clone(),
       vel,
-      dmg: CONFIG.boss.throwDmg,
+      dmg: CONFIG.enemies.boss.throwDmg,
       life: 5,
       spin: new THREE.Vector3(3 + Math.random() * 3, 2 + Math.random() * 2, 1),
+      color: 0xc9b08a,
     });
   }
 
@@ -1194,18 +1934,47 @@ export class EnemyManager {
     }
     const frozen = e.freezeT > 0 || e.rootT > 0;
     const slow = e.slowT > 0 ? 0.45 : 1;
+    const cdMul = e.enraged ? 0.8 : 1.0;
 
-    // Denyut emissive mata & kristal punggung.
+    // Denyut emissive mata & kristal dada/punggung.
     if (e.emissiveMats) {
-      const windup = e.state === 'slamWind' || e.state === 'throwWind';
+      const windup =
+        e.state === 'slamWind' ||
+        e.state === 'throwWind' ||
+        e.state === 'spikeWind' ||
+        e.state === 'spinWind' ||
+        e.state === 'spinAct' ||
+        e.state === 'introRoar' ||
+        e.state === 'enrageRoar';
+      const baseInt = e.enraged ? 2.15 : 1.45;
       const intensity =
         e.staggerT > 0
           ? 0.35 + Math.sin(time * 8) * 0.14
           : windup
-            ? 2.4 + Math.sin(time * 13) * 0.55
-            : 1.45 + Math.sin(time * 2.6) * 0.45;
+            ? (e.enraged ? 3.2 : 2.5) + Math.sin(time * 14) * 0.6
+            : baseInt + Math.sin(time * (e.enraged ? 4.2 : 2.6)) * 0.45;
       e.emissiveMats[0].emissiveIntensity = intensity;
-      if (e.emissiveMats[1]) e.emissiveMats[1].emissiveIntensity = intensity * 0.85;
+      if (e.emissiveMats[1]) e.emissiveMats[1].emissiveIntensity = intensity * 0.9;
+    }
+
+    // Aura bara api halus saat Fase 2 Murka.
+    if (e.enraged && e.alive && e.staggerT <= 0) {
+      e.bossEmberT = (e.bossEmberT ?? 0) - dt;
+      if (e.bossEmberT <= 0) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 1.6 + Math.random() * 1.4;
+        this.fx.burst(
+          new THREE.Vector3(e.pos.x + Math.cos(a) * r, e.pos.y + 1.4 + Math.random() * 2.6, e.pos.z + Math.sin(a) * r),
+          0xff4530,
+          5,
+          2.6,
+          0.55,
+          0.3,
+          -2.2,
+          0.6,
+        );
+        e.bossEmberT = 0.48;
+      }
     }
 
     if (e.staggerT > 0) {
@@ -1237,6 +2006,30 @@ export class EnemyManager {
     }
     e.visual.rotation.x = 0;
 
+    // Transisi satu kali ke Fase 2 Murka saat HP < enrageAt.
+    if (
+      e.aggro &&
+      !e.enraged &&
+      e.state !== 'return' &&
+      e.state !== 'introRoar' &&
+      e.hp / e.maxHp < CONFIG.enemies.boss.enrageAt
+    ) {
+      this.setBossEnragedVisual(e, true);
+      e.bossAwakened = true;
+      if (e.torso) {
+        let ry = e.torso.rotation.y % (Math.PI * 2);
+        if (ry > Math.PI) ry -= Math.PI * 2;
+        if (ry < -Math.PI) ry += Math.PI * 2;
+        e.torso.rotation.y = ry;
+      }
+      e.state = 'enrageRoar';
+      e.timer = 1.25;
+      this.fx.bossRoarWave(new THREE.Vector3(e.pos.x, e.pos.y + 2.4, e.pos.z), 0xff3b2f);
+      this.audio.play('roar');
+      this.hooks.shake(0.95);
+      this.hooks.onBossPhase?.('GOLEM BATU — MURKA', 'Kekuatan Kuno Memuncak!', true);
+    }
+
     let moving = false;
     let slam = -0.1;
     let slamL = -0.1;
@@ -1248,16 +2041,48 @@ export class EnemyManager {
     let legLX = 0;
     let legRX = 0;
     let visY = 0;
+    let spinningTorso = false;
 
     switch (e.state) {
       case 'idle':
         if (e.aggro) {
-          e.state = 'walk';
+          if (!e.bossAwakened) {
+            e.bossAwakened = true;
+            e.state = 'introRoar';
+            e.timer = 1.15;
+            this.fx.bossRoarWave(new THREE.Vector3(e.pos.x, e.pos.y + 2.4, e.pos.z), 0xffb04a);
+            this.audio.play('roar');
+            this.hooks.shake(0.65);
+            this.hooks.onBossPhase?.('GOLEM BATU', 'Penjaga Reruntuhan Terbangun', false);
+          } else {
+            e.state = 'walk';
+          }
           break;
         }
         this.facingTo(e, e.home.x + Math.sin(time * 0.3) * 6, e.home.z + Math.cos(time * 0.3) * 6, dt, 1.5);
         torsoX = Math.sin(time * 1.4) * 0.03;
         break;
+
+      case 'introRoar':
+      case 'enrageRoar': {
+        e.timer -= dt;
+        this.facingTo(e, playerPos.x, playerPos.z, dt, 6);
+        const total = e.state === 'enrageRoar' ? 1.25 : 1.15;
+        const k = Math.min(1, 1 - Math.max(0, e.timer) / total);
+        const surge = Math.sin(Math.min(1, k * 1.15) * Math.PI);
+        slam = -0.1 - 2.35 * surge;
+        slamL = -0.1 - 2.35 * surge;
+        armRZ = -0.58 * surge;
+        armLZ = 0.58 * surge;
+        torsoX = -0.34 * surge;
+        visY = 0.24 * surge;
+        if (e.timer <= 0) {
+          e.state = 'walk';
+          e.cd = 0.55 * cdMul;
+        }
+        break;
+      }
+
       case 'return': {
         this.moveEnemy(e, e.home.x - e.pos.x, e.home.z - e.pos.z, 3.0, dt);
         this.facingTo(e, e.home.x, e.home.z, dt, 5);
@@ -1267,38 +2092,92 @@ export class EnemyManager {
           e.state = 'idle';
           e.staggerMeter = 0;
           e.statusEl = null;
+          e.bossAwakened = false;
+          e.bossMoveIdx = 0;
+          this.setBossEnragedVisual(e, false);
         }
         break;
       }
+
       case 'walk': {
-        this.facingTo(e, playerPos.x, playerPos.z, dt, 4);
+        this.facingTo(e, playerPos.x, playerPos.z, dt, e.enraged ? 5.2 : 4);
         if (dist > 5.5) {
-          this.moveEnemy(e, dx, dz, 2.1 * slow, dt);
+          this.moveEnemy(e, dx, dz, (e.enraged ? 2.55 : 2.1) * slow, dt);
           moving = true;
         }
         if (e.cd <= 0) {
+          const moveIdx = (e.bossMoveIdx ?? 0) % 4;
+          e.bossMoveIdx = (e.bossMoveIdx ?? 0) + 1;
+          const warnColor = e.enraged ? 0xff3b2f : 0xffb04a;
+
           if (dist < 8.5) {
-            e.state = 'slamWind';
-            e.timer = 1.15;
-            this.fx.ring(e.pos, 0xff8a4a, 7.6, 1.15, 0.35, 0.05);
-            this.fx.ring(e.pos, 0xffc46b, 7.6, 1.15, 0.12, 0.05);
-            this.audio.play('boss');
-            this.hooks.toast('Golem mengangkat tinjunya! Menjauh atau lompat!');
+            if (moveIdx === 1 || (e.enraged && moveIdx === 3)) {
+              // Putaran Badai Batu (360° spin attack)
+              e.state = 'spinWind';
+              e.timer = e.enraged ? 0.65 : 0.78;
+              this.fx.ring(e.pos, warnColor, 6.8, e.timer, 0.28, 0.1);
+              this.audio.play('boss');
+              this.hooks.toast('Golem bersiap berputar! Menjauh!');
+            } else {
+              // Hantaman Tanah (Slam)
+              e.state = 'slamWind';
+              e.timer = e.enraged ? 0.98 : 1.15;
+              this.fx.ring(e.pos, warnColor, 7.6, e.timer, 0.35, 0.05);
+              this.fx.ring(e.pos, 0xffc46b, 7.6, e.timer, 0.12, 0.05);
+              this.audio.play('boss');
+              this.hooks.toast('Golem mengangkat tinjunya! Menjauh atau lompat!');
+            }
+          } else if (dist < 22) {
+            if (moveIdx === 0 || moveIdx === 2) {
+              // Gelombang Duri Batu (Spike Line)
+              const d = Math.max(0.01, dist);
+              const dirX = dx / d;
+              const dirZ = dz / d;
+              const windDur = e.enraged ? 0.8 : 0.95;
+              const origin = new THREE.Vector3(
+                e.pos.x + dirX * 2.8,
+                terrainHeight(e.pos.x + dirX * 2.8, e.pos.z + dirZ * 2.8),
+                e.pos.z + dirZ * 2.8,
+              );
+              e.bossSpikeDirX = dirX;
+              e.bossSpikeDirZ = dirZ;
+              e.bossSpikeOrigin = origin;
+              e.bossSpikeCount = 0;
+              e.bossSpikeNextT = 0;
+              e.state = 'spikeWind';
+              e.timer = windDur;
+              this.fx.bossTelegraphLine(origin, dirX, dirZ, 17.5, windDur, warnColor);
+              this.audio.play('boss');
+              this.hooks.toast('Gelombang duri batu! Menghindar ke samping!');
+            } else if (dist < 11.5 && moveIdx === 1) {
+              // Putaran Badai Batu
+              e.state = 'spinWind';
+              e.timer = e.enraged ? 0.65 : 0.78;
+              this.fx.ring(e.pos, warnColor, 6.8, e.timer, 0.28, 0.1);
+              this.audio.play('boss');
+              this.hooks.toast('Golem bersiap berputar! Menjauh!');
+            } else {
+              // Lemparan Batu
+              e.state = 'throwWind';
+              e.timer = e.enraged ? 0.72 : 0.85;
+              this.audio.play('swing');
+            }
           } else if (dist < 34) {
             e.state = 'throwWind';
-            e.timer = 0.85;
+            e.timer = e.enraged ? 0.72 : 0.85;
             this.audio.play('swing');
           } else {
-            e.cd = 0.5;
+            e.cd = 0.5 * cdMul;
           }
         }
         break;
       }
+
       case 'slamWind': {
         e.timer -= dt;
-        const k = Math.min(1, 1 - Math.max(0, e.timer) / 1.15);
+        const dur = e.enraged ? 0.98 : 1.15;
+        const k = Math.min(1, 1 - Math.max(0, e.timer) / dur);
         const lift = Math.pow(k, 0.82);
-        // Wind-up dramatis dua tangan tinggi ke atas + tubuh menengadah.
         slam = -0.1 - 2.85 * lift;
         slamL = -0.1 - 2.85 * lift;
         armRZ = -0.22 * lift;
@@ -1311,22 +2190,23 @@ export class EnemyManager {
           torsoX = 0.42;
           visY = -0.24;
           const hit = new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z);
-          this.fx.ring(hit, 0xffb04a, 8.2, 0.5, 0.35, 0.1);
+          this.fx.ring(hit, e.enraged ? 0xff4530 : 0xffb04a, 8.2, 0.5, 0.35, 0.1);
           this.fx.burst(new THREE.Vector3(e.pos.x, e.pos.y + 0.6, e.pos.z), 0xd9c09a, 30, 9, 0.8, 0.42, 10, 0.6);
           this.audio.play('land');
           this.hooks.shake(0.9);
           if (dist < 7.8 && Math.abs(playerPos.y - e.pos.y) < 4.0) {
-            this.hooks.damagePlayer(CONFIG.boss.slamDmg, e.pos.x, e.pos.z);
+            this.hooks.damagePlayer(CONFIG.enemies.boss.slamDmg, e.pos.x, e.pos.z);
             this.hooks.hitStop?.(0.05);
           }
           e.state = 'slamRec';
-          e.timer = 1.0;
+          e.timer = 0.95 * cdMul;
         }
         break;
       }
+
       case 'slamRec': {
         e.timer -= dt;
-        const hold = Math.max(0, e.timer) / 1.0;
+        const hold = Math.max(0, e.timer) / (0.95 * cdMul);
         const k = Math.min(1, hold * 1.4);
         slam = lerp(-0.1, 0.72, k);
         slamL = lerp(-0.1, 0.72, k);
@@ -1334,14 +2214,161 @@ export class EnemyManager {
         visY = -0.2 * k;
         if (e.timer <= 0) {
           e.state = 'walk';
-          e.cd = 0.6;
+          e.cd = 0.6 * cdMul;
         }
         break;
       }
+
+      case 'spikeWind': {
+        e.timer -= dt;
+        const dur = e.enraged ? 0.8 : 0.95;
+        const k = Math.min(1, 1 - Math.max(0, e.timer) / dur);
+        const dirX = e.bossSpikeDirX ?? Math.sin(e.facing);
+        const dirZ = e.bossSpikeDirZ ?? Math.cos(e.facing);
+        this.facingTo(e, e.pos.x + dirX * 10, e.pos.z + dirZ * 10, dt, 10);
+        slam = -0.1 - 2.6 * k;
+        slamL = -0.1 - 1.2 * k;
+        torsoX = -0.26 * k;
+        torsoY = -0.22 * k;
+        visY = 0.16 * k;
+        if (e.timer <= 0) {
+          this.audio.play('land');
+          this.hooks.shake(0.55);
+          e.state = 'spikeFire';
+          e.bossSpikeCount = 0;
+          e.bossSpikeNextT = 0;
+          e.timer = 1.15;
+        }
+        break;
+      }
+
+      case 'spikeFire': {
+        e.timer -= dt;
+        slam = 0.78;
+        slamL = 0.42;
+        torsoX = 0.36;
+        visY = -0.18;
+
+        const spawned = e.bossSpikeCount ?? 0;
+        if (spawned < 5) {
+          e.bossSpikeNextT = (e.bossSpikeNextT ?? 0) - dt;
+          if (e.bossSpikeNextT <= 0) {
+            const origin = e.bossSpikeOrigin ?? e.pos;
+            const dirX = e.bossSpikeDirX ?? Math.sin(e.facing);
+            const dirZ = e.bossSpikeDirZ ?? Math.cos(e.facing);
+            const stepDist = 1.8 + spawned * 3.35;
+            const sx = origin.x + dirX * stepDist;
+            const sz = origin.z + dirZ * stepDist;
+            const sy = terrainHeight(sx, sz);
+            this.fx.bossSpikeErupt({ x: sx, y: sy, z: sz }, e.enraged ? 0xff4530 : 0xf2b84b);
+            this.audio.play('spike');
+            if (Math.hypot(playerPos.x - sx, playerPos.z - sz) < 2.35 && Math.abs(playerPos.y - sy) < 3.6) {
+              this.hooks.damagePlayer(CONFIG.enemies.boss.spikeDmg, sx, sz);
+              this.hooks.shake(0.45);
+            }
+            e.bossSpikeCount = spawned + 1;
+            e.bossSpikeNextT = e.enraged ? 0.12 : 0.15;
+          }
+        }
+        if (e.timer <= 0) {
+          e.state = 'walk';
+          e.cd = 1.15 * cdMul;
+        }
+        break;
+      }
+
+      case 'spinWind': {
+        e.timer -= dt;
+        this.facingTo(e, playerPos.x, playerPos.z, dt, 6);
+        const dur = e.enraged ? 0.65 : 0.78;
+        const k = Math.min(1, 1 - Math.max(0, e.timer) / dur);
+        slam = 0;
+        slamL = 0;
+        armRZ = -1.48 * k;
+        armLZ = 1.48 * k;
+        torsoY = -0.78 * k;
+        torsoX = 0.08 * k;
+        if (e.timer <= 0) {
+          e.state = 'spinAct';
+          e.timer = 2.2;
+          e.bossSpinHitCd = 0;
+          e.bossSpinAuraT = 0;
+          e.bossSpinSfxT = 0;
+          this.hooks.shake(0.4);
+        }
+        break;
+      }
+
+      case 'spinAct': {
+        e.timer -= dt;
+        spinningTorso = true;
+        slam = 0;
+        slamL = 0;
+        armRZ = -1.52;
+        armLZ = 1.52;
+        torsoX = 0.06;
+        visY = 0.12 + Math.sin(time * 18) * 0.06;
+
+        // Putar torso 360° cepat sambil perlahan mengejar pemain.
+        if (e.torso) {
+          e.torso.rotation.y += dt * (e.enraged ? 13.5 : 11.0);
+        }
+        if (dist > 2.2) {
+          this.moveEnemy(e, dx, dz, (e.enraged ? 3.1 : 2.55) * slow, dt);
+        }
+
+        e.bossSpinAuraT = (e.bossSpinAuraT ?? 0) - dt;
+        if (e.bossSpinAuraT <= 0) {
+          this.fx.bossSpinAura(e.pos, e.enraged ? 0xff4530 : 0xe8b45a, 6.2);
+          e.bossSpinAuraT = 0.28;
+        }
+        e.bossSpinSfxT = (e.bossSpinSfxT ?? 0) - dt;
+        if (e.bossSpinSfxT <= 0) {
+          this.audio.play('swing');
+          e.bossSpinSfxT = 0.34;
+        }
+
+        e.bossSpinHitCd = (e.bossSpinHitCd ?? 0) - dt;
+        if (e.bossSpinHitCd <= 0 && dist < 6.4 && Math.abs(playerPos.y - e.pos.y) < 3.8) {
+          this.hooks.damagePlayer(CONFIG.enemies.boss.spinDmg, e.pos.x, e.pos.z);
+          this.hooks.shake(0.42);
+          e.bossSpinHitCd = 0.48;
+        }
+
+        if (e.timer <= 0) {
+          if (e.torso) {
+            let ry = e.torso.rotation.y % (Math.PI * 2);
+            if (ry > Math.PI) ry -= Math.PI * 2;
+            if (ry < -Math.PI) ry += Math.PI * 2;
+            e.torso.rotation.y = ry;
+          }
+          e.state = 'spinRec';
+          e.timer = 1.15;
+        }
+        break;
+      }
+
+      case 'spinRec': {
+        // Jeda kelelahan singkat setelah putaran — peluang bagus untuk membalas!
+        e.timer -= dt;
+        const k = Math.max(0, e.timer) / 1.15;
+        torsoX = 0.3 * k;
+        torsoZ = Math.sin(time * 7) * 0.05 * k;
+        slam = 0.22 * k;
+        slamL = 0.22 * k;
+        visY = -0.22 * k;
+        if (e.timer <= 0) {
+          e.state = 'walk';
+          e.cd = 1.0 * cdMul;
+        }
+        break;
+      }
+
       case 'throwWind': {
         e.timer -= dt;
         this.facingTo(e, playerPos.x, playerPos.z, dt, 5);
-        const k = Math.min(1, 1 - Math.max(0, e.timer) / 0.85);
+        const dur = e.enraged ? 0.72 : 0.85;
+        const k = Math.min(1, 1 - Math.max(0, e.timer) / dur);
         slam = -0.1 - 2.65 * k;
         slamL = -0.1 + 0.35 * k;
         torsoX = -0.18 * k;
@@ -1353,22 +2380,24 @@ export class EnemyManager {
           this.spawnRock(e, playerPos.clone());
           this.audio.play('swing');
           e.state = 'throwRec';
-          e.timer = 0.45;
+          e.timer = 0.45 * cdMul;
         }
         break;
       }
+
       case 'throwRec': {
         e.timer -= dt;
-        const k = Math.max(0, e.timer) / 0.45;
+        const k = Math.max(0, e.timer) / (0.45 * cdMul);
         slam = lerp(-0.1, 0.65, k);
         torsoX = 0.18 * k;
         torsoY = 0.24 * k;
         if (e.timer <= 0) {
           e.state = 'walk';
-          e.cd = 1.1;
+          e.cd = 1.1 * cdMul;
         }
         break;
       }
+
       case 'stagger':
         e.state = 'idle';
         break;
@@ -1376,7 +2405,7 @@ export class EnemyManager {
 
     // Langkah berat bergantian dengan guncangan kamera halus saat dekat pemain.
     if (moving) {
-      e.stepPhase += dt * 3.2 * slow;
+      e.stepPhase += dt * (e.enraged ? 3.8 : 3.2) * slow;
       const s = Math.sin(e.stepPhase);
       legLX = s * 0.42;
       legRX = -s * 0.42;
@@ -1412,7 +2441,7 @@ export class EnemyManager {
     if (e.legR) e.legR.rotation.x = lerp(e.legR.rotation.x, legRX, rate);
     if (e.torso) {
       e.torso.rotation.x = lerp(e.torso.rotation.x, torsoX, rate);
-      e.torso.rotation.y = lerp(e.torso.rotation.y, torsoY, rate);
+      if (!spinningTorso) e.torso.rotation.y = lerp(e.torso.rotation.y, torsoY, rate);
       e.torso.rotation.z = lerp(e.torso.rotation.z, torsoZ, rate);
     }
     e.visual.position.y = lerp(e.visual.position.y, visY, rate);
